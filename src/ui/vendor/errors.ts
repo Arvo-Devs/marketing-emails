@@ -1,7 +1,7 @@
 // Vendored from betterfanslink lib/rpc.ts (main d4138f9): RpcError as MarketingError, and errorFromBody, for the Marketing emails routes' error body.
 
 /** What a Marketing emails route sends when it refuses: { error: { type, code, message, hint?, param? }, requestId }. */
-export type MarketingErrorBody = { type?: string; code?: string; message: string; hint?: string; param?: string };
+export type MarketingErrorBody = { type?: string | undefined; code?: string | undefined; message: string; hint?: string | undefined; param?: string | undefined };
 
 /**
  * An error from a Marketing emails route. Carries the body's code, hint and request

@@ -22,9 +22,9 @@ export function HtmlField({
 }: {
   value: string;
   onChange: (html: string) => void;
-  error?: string;
-  hint?: string;
-  label?: string;
+  error?: string | undefined;
+  hint?: string | undefined;
+  label?: string | undefined;
 }) {
   const id = useId();
   const file = useRef<HTMLInputElement>(null);

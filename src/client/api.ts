@@ -27,7 +27,8 @@ async function call<T>(url: string, init: RequestInit = {}): Promise<T> {
 }
 
 function send<T>(url: string, body: unknown, method = 'POST'): Promise<T> {
-  return call<T>(url, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  const headers = { 'content-type': 'application/json' };
+  return call<T>(url, body === undefined ? { method, headers } : { method, body: JSON.stringify(body), headers });
 }
 
 /** After any change: the page reads again. */

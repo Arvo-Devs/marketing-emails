@@ -75,7 +75,7 @@ export function createMarketingEmails<User extends MarketingUser = MarketingUser
   };
   return {
     routeHandlers: createRouteHandlers(config, sender),
-    sendDue: (options) => sender.sendDue({ budgetMs: options?.budgetMs }),
+    sendDue: (options) => sender.sendDue(options?.budgetMs === undefined ? {} : { budgetMs: options.budgetMs }),
     startSending: (options) => sender.startSending(options),
     forgetAccount: async (userId) => {
       try {

@@ -44,7 +44,8 @@ export function request(path: string, init: { method?: string; cookie?: string; 
     body = JSON.stringify(init.body);
     headers.set('content-type', 'application/json');
   }
-  return new Request(`${SITE}${path}`, { method: init.method ?? (body === undefined ? 'GET' : 'POST'), headers, body });
+  const method = init.method ?? (body === undefined ? 'GET' : 'POST');
+  return new Request(`${SITE}${path}`, body === undefined ? { method, headers } : { method, headers, body });
 }
 
 function who(request: Request): string | null {

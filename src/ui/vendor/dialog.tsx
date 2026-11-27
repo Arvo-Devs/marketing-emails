@@ -37,7 +37,7 @@ export function DialogContent({
   children?: ReactNode;
   footer?: ReactNode;
   footerStart?: ReactNode;
-  className?: string;
+  className?: string | undefined;
   size?: 'sm' | 'md' | 'lg' | 'xl';
 }) {
   return (
@@ -74,7 +74,7 @@ function DialogBody({
   children?: ReactNode;
   footer?: ReactNode;
   footerStart?: ReactNode;
-  className?: string;
+  className?: string | undefined;
   size: 'sm' | 'md' | 'lg' | 'xl';
 }) {
   const finalFocus = useReturnFocus();

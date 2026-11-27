@@ -41,7 +41,7 @@ import { EmailFrame } from './email-preview';
 import { Ideas } from './ideas';
 import { ScheduleDialog, zoneName } from './schedule-dialog';
 
-export type MarketingEmailsManagerProps = Readonly<{ basePath?: string }>;
+export type MarketingEmailsManagerProps = Readonly<{ basePath?: string | undefined }>;
 
 export function MarketingEmailsManager({ basePath }: MarketingEmailsManagerProps) {
   return (

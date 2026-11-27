@@ -10,11 +10,11 @@ import { useMyEmails, useSetMyEmails } from './api';
 import { MarketingEmailsProvider } from './context';
 
 export type MarketingEmailsSettingProps = Readonly<{
-  basePath?: string;
+  basePath?: string | undefined;
   /** "Product news and tips" by default. */
-  label?: string;
+  label?: string | undefined;
   /** One line under it. */
-  description?: string;
+  description?: string | undefined;
 }>;
 
 export function MarketingEmailsSetting({ basePath, label, description }: MarketingEmailsSettingProps) {
@@ -25,7 +25,7 @@ export function MarketingEmailsSetting({ basePath, label, description }: Marketi
   );
 }
 
-function Setting({ label = 'Product news and tips', description = 'New features and ideas for using them, by email. A few a month at most. Emails about your account always come.' }: { label?: string; description?: string }) {
+function Setting({ label = 'Product news and tips', description = 'New features and ideas for using them, by email. A few a month at most. Emails about your account always come.' }: { label?: string | undefined; description?: string | undefined }) {
   const mine = useMyEmails();
   const change = useSetMyEmails();
   if (mine.isPending) return <Skeleton className="h-14 w-full rounded-xl" />;
