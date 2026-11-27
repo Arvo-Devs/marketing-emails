@@ -28,6 +28,32 @@
     "react": "^19.2.6",
     "tailwind-merge": "^3.5.0"
   },
+  "peerDependenciesMeta": {
+    "@base-ui/react": {
+      "optional": true
+    },
+    "@tanstack/react-query": {
+      "optional": true
+    },
+    "class-variance-authority": {
+      "optional": true
+    },
+    "clsx": {
+      "optional": true
+    },
+    "lucide-react": {
+      "optional": true
+    },
+    "next": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "tailwind-merge": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@base-ui/react": "^1.8.0",
     "@tanstack/react-query": "^5.100.9",

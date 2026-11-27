@@ -65,6 +65,11 @@ migration.
   a From address on a domain it has verified, and the company's postal
   address (the law requires it in every marketing email).
 
+The page's libraries (Next.js, React, react-query and the UI kit) are
+optional peers: the app that shows the pages has them already, and a server
+that only answers the routes and sends, apart from the website, installs
+none of them.
+
 ## Theming
 
 The page uses the same color names as the other imports, the shadcn way.
