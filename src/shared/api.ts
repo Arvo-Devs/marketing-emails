@@ -15,7 +15,12 @@ export type PostView = Readonly<{
 }>;
 
 /** The words the page fills in the email prompt with. */
-export type PromptFacts = Readonly<{ appName: string; siteUrl: string }>;
+export type PromptFacts = Readonly<{
+  appName: string;
+  siteUrl: string;
+  /** The brand color, like #4f46e5: the email's header band, its table column and its button. */
+  brandColor: string;
+}>;
 
 export type EmailKind = 'roundup' | 'feature';
 export type EmailStatus = 'queued' | 'sending' | 'sent' | 'stopped';
@@ -72,6 +77,8 @@ export type EmailBrand = Readonly<{
   name: string;
   logoUrl: string | null;
   color: string;
+  /** A second color from the product's palette, for the label above the headline. Default: a warm amber. */
+  accent?: string | null;
   siteUrl: string;
   postalAddress: string;
   /** The What's New page, as a full address (the site when the app has none). */

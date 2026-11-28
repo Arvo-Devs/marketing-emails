@@ -68,6 +68,11 @@ export function brandColor(value: string | null | undefined): string {
   return typeof value === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value.trim()) ? value.trim() : INK;
 }
 
+/** An accent color the email can use: #rgb or #rrggbb, else null (the default amber). */
+export function accentColor(value: string | null | undefined): string | null {
+  return typeof value === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value.trim()) ? value.trim() : null;
+}
+
 /** White or near-black text, whichever reads on the color. */
 export function textOn(color: string): string {
   let hex = color.replace('#', '');
@@ -163,9 +168,9 @@ function styles(color: string, size: number): HtmlStyles {
 /** A link drawn as a button the way email apps all show it. */
 export function buttonHtml(label: string, href: string, color: string): string {
   return (
-    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 4px;"><tr>` +
-    `<td style="border-radius:8px;background:${color};">` +
-    `<a href="${escapeHtml(href)}" style="display:inline-block;padding:12px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:1.2;color:${textOn(color)};text-decoration:none;border-radius:8px;">${escapeHtml(label)}</a>` +
+    `<table role="presentation" align="center" cellpadding="0" cellspacing="0" border="0" style="margin:12px auto 4px;"><tr>` +
+    `<td align="center" bgcolor="${color}" style="border-radius:8px;background:${color};">` +
+    `<a href="${escapeHtml(href)}" style="display:inline-block;padding:14px 26px;font-family:${FONT};font-size:16px;font-weight:700;line-height:1.2;color:${textOn(color)};text-decoration:none;border-radius:8px;">${escapeHtml(label)}</a>` +
     `</td></tr></table>`
   );
 }
@@ -175,22 +180,55 @@ function picture(url: string, alt: string): string {
 }
 
 /** The top of the email: the logo, or the name in bold. */
-export function logoHtml(brand: Pick<EmailBrand, 'name' | 'logoUrl'>): string {
+/** The logo, or the name in bold, in the color that reads on the header band. */
+export function logoHtml(brand: Pick<EmailBrand, 'name' | 'logoUrl'>, ink: string = INK): string {
   return brand.logoUrl
     ? `<img src="${escapeHtml(brand.logoUrl)}" alt="${escapeHtml(brand.name)}" height="28" style="display:block;height:28px;width:auto;border:0;">`
-    : `<span style="font-family:${FONT};font-size:16px;font-weight:700;color:${INK};">${escapeHtml(brand.name)}</span>`;
+    : `<span style="font-family:${FONT};font-size:18px;font-weight:700;color:${ink};">${escapeHtml(brand.name)}</span>`;
 }
 
-/** A whole email document around `inner`: the grey page, the white column with the logo, and nothing else (the footer is added when it is drawn). */
-export function emailDocument(brand: Pick<EmailBrand, 'name' | 'logoUrl'>, title: string, inner: string): string {
+/** The top of an email in the house look (./look): the brand-color band with the name, a label, the headline and a line or two. */
+export type EmailHero = Readonly<{
+  /** One or two words, like "New" or "Tip", drawn as a pill in capitals. */
+  label?: string | null;
+  headline: string;
+  /** Already HTML: a line or two under the headline. */
+  introHtml?: string | null;
+}>;
+
+const PILL = '#f5b544';
+
+function heroHtml(brand: Pick<EmailBrand, 'name' | 'logoUrl' | 'color' | 'accent'>, hero: EmailHero): string {
+  const color = brandColor(brand.color);
+  const ink = textOn(color);
+  const pill = accentColor(brand.accent) ?? PILL;
+  const label = hero.label?.trim();
+  return (
+    `<tr><td bgcolor="${color}" style="background:${color};border-radius:12px 12px 0 0;padding:28px 28px 30px;">` +
+    `<div style="margin:0 0 20px;">${logoHtml(brand, ink)}</div>` +
+    (label
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 14px;"><tr><td bgcolor="${pill}" style="background:${pill};border-radius:999px;padding:5px 12px;font-family:${FONT};font-size:11px;font-weight:800;letter-spacing:1px;line-height:1;color:${textOn(pill)};text-transform:uppercase;">${escapeHtml(label)}</td></tr></table>`
+      : '') +
+    `<h1 style="margin:0;font-family:${FONT};font-size:28px;line-height:1.2;font-weight:800;color:${ink};">${escapeHtml(hero.headline)}</h1>` +
+    (hero.introHtml ? `<div style="margin:14px 0 0;font-family:${FONT};font-size:16px;line-height:1.6;color:${ink};opacity:0.92;">${hero.introHtml}</div>` : '') +
+    `</td></tr>`
+  );
+}
+
+/**
+ * A whole email document around `inner` in the house look (./look): the grey
+ * page and the white card, topped by the brand-color band when there is a
+ * headline, else by the logo. No footer: it is added when the email is drawn.
+ */
+export function emailDocument(brand: Pick<EmailBrand, 'name' | 'logoUrl' | 'color' | 'accent'>, title: string, inner: string, hero?: EmailHero | null): string {
   return (
     `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light"><title>${escapeHtml(title)}</title></head>` +
     `<body style="margin:0;padding:0;background:${PAPER};">` +
     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${PAPER};"><tr><td align="center" style="padding:28px 12px 0;">` +
     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background:#ffffff;border-radius:12px;">` +
-    `<tr><td style="padding:28px 32px 0;">${logoHtml(brand)}</td></tr>` +
-    `<tr><td style="padding:22px 32px 30px;">${inner}</td></tr>` +
+    (hero && hero.headline.trim() ? heroHtml(brand, hero) : `<tr><td style="padding:28px 28px 0;">${logoHtml(brand)}</td></tr>`) +
+    `<tr><td style="padding:26px 28px 30px;">${inner}</td></tr>` +
     `</table></td></tr></table></body></html>`
   );
 }
@@ -199,16 +237,16 @@ function roundupDocument(content: RoundupContent, brand: EmailBrand, link: (href
   const color = brandColor(brand.color);
   const headline = content.headline.trim() || roundupHeadline(content.posts);
   const intro = parseText(content.body);
-  const parts: string[] = [`<h1 style="margin:0 0 14px;font-family:${FONT};font-size:24px;line-height:1.3;font-weight:700;color:${INK};">${escapeHtml(headline)}</h1>`];
+  const parts: string[] = [];
   const plain: string[] = [headline, ''];
-  if (intro.length) {
-    parts.push(blocksToHtml(intro, styles(color, 16), link));
-    plain.push(blocksToPlain(intro, link), '');
-  }
+  // The intro sits in the band under the headline, so its words and links take the band's color.
+  const ink = textOn(color);
+  const introHtml = intro.length ? blocksToHtml(intro, { ...styles(ink, 16), p: `margin:0 0 8px;font-family:${FONT};font-size:16px;line-height:1.6;color:${ink};`, ul: `margin:0 0 8px;padding:0 0 0 22px;font-family:${FONT};font-size:16px;line-height:1.6;color:${ink};`, strong: `font-weight:700;color:${ink};` }, link) : null;
+  if (intro.length) plain.push(blocksToPlain(intro, link), '');
   for (const post of content.posts) {
     const target = link(`${brand.pageUrl}#post-${post.id}`);
     parts.push(
-      `<div style="margin:22px 0 0;padding:22px 0 0;border-top:1px solid ${LINE};">` +
+      `<div style="margin:${parts.length ? '22px 0 0' : '0'};padding:${parts.length ? '22px 0 0' : '0'};${parts.length ? `border-top:1px solid ${LINE};` : ''}">` +
         (post.coverUrl ? picture(post.coverUrl, post.title) : '') +
         `<h2 style="margin:0 0 8px;font-family:${FONT};font-size:18px;line-height:1.35;font-weight:700;color:${INK};">${escapeHtml(post.title)}</h2>` +
         (post.summary ? `<p style="margin:0 0 12px;font-family:${FONT};font-size:15px;line-height:1.6;color:${BODY};">${escapeHtml(post.summary)}</p>` : '') +
@@ -219,7 +257,7 @@ function roundupDocument(content: RoundupContent, brand: EmailBrand, link: (href
   }
   parts.push(`<div style="margin:28px 0 0;">${buttonHtml('See everything new', link(brand.pageUrl), color)}</div>`);
   plain.push(`See everything new: ${link(brand.pageUrl)}`);
-  return { html: emailDocument(brand, subject, parts.join('')), text: plain };
+  return { html: emailDocument(brand, subject, parts.join(''), { label: "What's new", headline, introHtml }), text: plain };
 }
 
 /** Draws one email for one person. */
@@ -247,17 +285,16 @@ export function renderEmail(content: EmailContent, brand: EmailBrand, options: R
   return { subject: options.test ? `[Test] ${subject}` : subject, html, text: `${plain.replace(/\n{3,}/g, '\n\n').trim()}\n` };
 }
 
-/** A starting email in the shape the email prompt asks for: the column, a picture, a headline, a few lines and one button. No footer: drawing adds it. */
+/** A starting email in the shape and house look the email prompt asks for: the brand band with a label and the headline, a picture, a few lines and one centered button. No footer: drawing adds it. */
 export function featureHtml(
-  feature: Readonly<{ subject: string; headline: string; body: string; imageUrl: string | null; buttonLabel: string | null; buttonUrl: string | null }>,
-  brand: Pick<EmailBrand, 'name' | 'logoUrl' | 'color'>,
+  feature: Readonly<{ subject: string; label?: string | null; headline: string; body: string; imageUrl: string | null; buttonLabel: string | null; buttonUrl: string | null }>,
+  brand: Pick<EmailBrand, 'name' | 'logoUrl' | 'color' | 'accent'>,
 ): string {
   const color = brandColor(brand.color);
   const keep = (href: string) => href;
   const parts: string[] = [];
   if (feature.imageUrl) parts.push(picture(feature.imageUrl, feature.headline || feature.subject));
-  if (feature.headline) parts.push(`<h1 style="margin:0 0 14px;font-family:${FONT};font-size:24px;line-height:1.3;font-weight:700;color:${INK};">${escapeHtml(feature.headline)}</h1>`);
   parts.push(blocksToHtml(parseText(feature.body), styles(color, 16), keep));
   if (feature.buttonLabel && feature.buttonUrl) parts.push(buttonHtml(feature.buttonLabel, feature.buttonUrl, color));
-  return emailDocument(brand, feature.subject, parts.join(''));
+  return emailDocument(brand, feature.subject, parts.join(''), feature.headline ? { label: feature.label ?? null, headline: feature.headline } : null);
 }

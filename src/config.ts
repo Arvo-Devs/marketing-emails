@@ -9,7 +9,7 @@
 // browser bundle.
 import type postgres from 'postgres';
 import type { Audience, EmailBrand } from './shared/api';
-import { brandColor } from './shared/email';
+import { accentColor, brandColor } from './shared/email';
 import { isTimeZone } from './shared/schedule';
 
 /**
@@ -64,10 +64,12 @@ export type MarketingEmailsConfig<User extends MarketingUser = MarketingUser> = 
   brand: Readonly<{
     /** "Your app", as it should read in an email. */
     name: string;
-    /** A full https address of the logo for the top of a roundup (about 28 px tall). Default: the name in bold. */
+    /** A full https address of a logo that reads on the brand color (usually white, about 28 px tall), for the header band of the emails the package draws. Default: the name in bold white. */
     logoUrl?: string | null;
-    /** The roundup's button color, like #4f46e5. Default near-black. */
+    /** The brand color, like #4f46e5: the header band and button of every email, and the color the email prompt asks for. Default near-black. */
     color?: string | null;
+    /** A second color from the product's own palette, like #f5b544: the label above each headline. Default: a warm amber. */
+    accent?: string | null;
   }>;
   /** "Your app <updates@yourapp.com>": an address on a domain the app's email service has verified. */
   from: string;
@@ -119,7 +121,7 @@ export type ResolvedConfig<User extends MarketingUser = MarketingUser> = Readonl
   canManage: (user: User) => Promise<boolean>;
   siteUrl: string;
   siteHosts: readonly string[];
-  brand: Readonly<{ name: string; logoUrl: string | null; color: string }>;
+  brand: Readonly<{ name: string; logoUrl: string | null; color: string; accent: string | null }>;
   from: string;
   replyTo: string | null;
   postalAddress: string;
@@ -190,7 +192,7 @@ export function normalizeConfig<User extends MarketingUser>(input: MarketingEmai
     canManage: async (user) => Boolean(await input.canManage(user)),
     siteUrl: site ? site.origin : '',
     siteHosts,
-    brand: { name: trimmed(input.brand?.name) || 'Our app', logoUrl: trimmed(input.brand?.logoUrl) || null, color: brandColor(input.brand?.color) },
+    brand: { name: trimmed(input.brand?.name) || 'Our app', logoUrl: trimmed(input.brand?.logoUrl) || null, color: brandColor(input.brand?.color), accent: accentColor(input.brand?.accent) },
     from: trimmed(input.from),
     replyTo: trimmed(input.replyTo) || null,
     postalAddress: trimmed(input.postalAddress),
@@ -224,6 +226,7 @@ export function emailBrand(config: ConfigCore): EmailBrand {
     name: config.brand.name,
     logoUrl: config.brand.logoUrl,
     color: config.brand.color,
+    accent: config.brand.accent,
     siteUrl: config.siteUrl,
     postalAddress: config.postalAddress,
     pageUrl: absoluteUrl(config, config.whatsNew?.pageUrl ?? '/'),

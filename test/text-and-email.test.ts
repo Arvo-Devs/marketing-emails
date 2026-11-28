@@ -153,6 +153,9 @@ describe('examples and prompts', () => {
       expect(out.text).toContain('Unsubscribe: u');
     }
     const used = featureHtml(EMAIL_EXAMPLES[0]!.feature!, { name: 'Northwind', logoUrl: null, color: '#0f766e' });
+    const accented = featureHtml(EMAIL_EXAMPLES[0]!.feature!, { name: 'Northwind', logoUrl: null, color: '#0f766e', accent: '#0f172a' });
+    expect(accented).toContain('bgcolor="#0f172a"');
+    expect(accented).not.toContain('#f5b544');
     expect(used).toContain('Northwind');
     expect(used).toContain('background:#0f766e');
     // The page adds the footer, so a starting email has none.
@@ -160,8 +163,15 @@ describe('examples and prompts', () => {
   });
 
   test('the prompt names the app and its site, and tells the AI what the page adds', () => {
-    const email = emailPrompt({ appName: 'Northwind', siteUrl: 'https://northwind.example' });
+    const email = emailPrompt({ appName: 'Northwind', siteUrl: 'https://northwind.example', brandColor: '#0f766e' });
     expect(email).toContain('Make a marketing email for Northwind.');
+    // The house look, in the app's own color.
+    // The product's own look from its repo, the page's color as the starting point, every screen size.
+    expect(email).toContain("learn Northwind's own look from this repo");
+    expect(email).toContain('The page\'s brand color is #0f766e');
+    expect(email).toContain('header band');
+    expect(email).toContain('320px');
+    expect(email).not.toContain('{brand}');
     expect(email).toContain('No unsubscribe link, no postal address');
     expect(email).toContain('https://northwind.example');
     expect(email).not.toMatch(/[\u2013\u2014]/);

@@ -24,6 +24,8 @@ export const EMAIL_TIPS: readonly EmailTip[] = [
   { title: 'Preview text that finishes the thought', detail: 'It is the grey line after the subject in the inbox. Left empty, it shows the first words of the email.' },
   { title: 'Short', detail: '50 to 125 words. Most people read it on a phone, between other things.' },
   { title: 'One button, named for what it does', detail: '"Set up saved replies", never "Click here" or "Learn more".' },
+  { title: 'Make it look like your product, at its best', detail: 'Your colors and feel, a header band with a small label and a big headline, numbers in a real table, side points in boxes with an emoji, one centered button. It should look like your website sent it, and like something you would click. The prompt asks for this.' },
+  { title: 'Fits every screen', detail: 'Read it on a small phone, a big phone and a computer, and in dark mode. Nothing cut off, nothing scrolling sideways.' },
   { title: 'Show it working, as a real picture', detail: 'Email apps throw away drawings made in HTML. Draw it, take a screenshot, add it under Pictures, and use its link.' },
   { title: 'Only what you can back up', detail: 'No made-up numbers, quotes or "trusted by thousands". It goes out under the brand\'s name.' },
   { title: 'Read the test on your phone', detail: 'Send me a test, open it on your phone, tap the button. Then let it take its turn.' },
@@ -39,6 +41,8 @@ export const POST_TIPS: readonly EmailTip[] = [
 export type ExampleFeature = Readonly<{
   subject: string;
   preheader: string;
+  /** The pill above the headline: one or two words. */
+  label: string;
   headline: string;
   body: string;
   imageUrl: string | null;
@@ -62,6 +66,7 @@ export const EMAIL_EXAMPLES: readonly EmailExample[] = [
     feature: {
       subject: 'Stop typing the same answer twice',
       preheader: 'Saved replies are here. Set one up in a minute.',
+      label: 'New',
       headline: 'Answer your most common questions in one click',
       body:
         'If you type the same few answers every day, you can now save them once and send them with one click.\n\n' +
@@ -85,6 +90,7 @@ export const EMAIL_EXAMPLES: readonly EmailExample[] = [
     feature: {
       subject: 'The shortcut most people never find',
       preheader: 'Press / anywhere to search.',
+      label: 'Tip',
       headline: 'Press / to jump anywhere',
       body:
         "You don't have to click through menus to find something. Press the **/** key on any page, start typing, and pick where you want to go.\n\n" +
@@ -101,6 +107,7 @@ export const EMAIL_EXAMPLES: readonly EmailExample[] = [
     feature: {
       subject: 'You asked for it: scheduled reports',
       preheader: 'Your numbers in your inbox every Monday.',
+      label: 'You asked',
       headline: 'Your weekly numbers, in your inbox',
       body:
         'Many of you asked for a way to stop opening the dashboard every Monday just to copy the same numbers. Now they can come to you.\n\n' +
@@ -113,7 +120,7 @@ export const EMAIL_EXAMPLES: readonly EmailExample[] = [
 ];
 
 /** An example as an email, drawn for a brand: "Your app" on the Ideas tab, the app's own when it is used. */
-export function exampleContent(example: EmailExample, brand: Pick<EmailBrand, 'name' | 'logoUrl' | 'color'>): EmailContent {
+export function exampleContent(example: EmailExample, brand: Pick<EmailBrand, 'name' | 'logoUrl' | 'color' | 'accent'>): EmailContent {
   if (!example.feature) return { kind: 'roundup', subject: '', preheader: '', headline: '', body: 'A few things got easier this month.', posts: SAMPLE_POSTS };
   return { kind: 'feature', subject: example.feature.subject, preheader: example.feature.preheader, html: featureHtml(example.feature, brand) };
 }

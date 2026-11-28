@@ -13,7 +13,14 @@ It gives an app four things:
   who allows marketing emails, with nobody clicking anything.
 - **Written emails as HTML**: **Copy the prompt**, run it in the product's repo with the best AI model at the
   time, paste the email it makes (or drop its file), and see it exactly as it
-  arrives. **The unsubscribe link, the postal address and the inbox's own
+  arrives. **The prompt asks for the house look** (`src/shared/look.ts`): a
+  header band in the brand color with a small label and a big headline,
+  numbers in a real table with the product's column picked out, side points
+  in grey boxes with an emoji, one centered button, fitting every screen
+  from a small phone up. The AI takes the colors, shapes and feel from the
+  product's own repo, so each email looks like its website, never a
+  template. The roundup and the Ideas examples use the same layout, in the
+  brand's `color` and `accent`. **The unsubscribe link, the postal address and the inbox's own
   one-click Unsubscribe are added to every email**, so the pasted HTML never
   carries them. **Send me a test**, **Sent** with what each email reached,
   and **Ideas**: the rules of a good marketing email and examples to start
@@ -99,7 +106,9 @@ export const marketingEmails = createMarketingEmails({
   },
   canManage: (user) => hasMassAccess(user.id),
   siteUrl: 'https://yourapp.com',
-  brand: { name: 'Your app', logoUrl: 'https://yourapp.com/email-logo.png', color: '#4f46e5' },
+  // The logo sits on the brand color: give one that reads there (usually white), or leave it out for the name.
+  // color and accent: the product's own main and second colors, from its theme.
+  brand: { name: 'Your app', logoUrl: 'https://yourapp.com/email-logo.png', color: '#4f46e5', accent: '#f5b544' },
   from: 'Your app <updates@news.yourapp.com>',
   replyTo: 'support@yourapp.com',
   postalAddress: '123 Example Street, Anytown, CA 90000',

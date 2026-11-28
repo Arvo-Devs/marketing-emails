@@ -77,7 +77,7 @@ export function imagePath(config: Pick<ResolvedConfig, 'basePath' | 'siteUrl'>, 
 
 export function createRouteHandlers<User extends MarketingUser>(config: ResolvedConfig<User>, sender: Sender): MarketingRouteHandlers {
   let audienceCache: { at: number; ids: string[] | null } | null = null;
-  const facts: PromptFacts = { appName: config.brand.name, siteUrl: config.siteUrl };
+  const facts: PromptFacts = { appName: config.brand.name, siteUrl: config.siteUrl, brandColor: config.brand.color };
 
   function fieldError(error: { error: string; field: string }): Response {
     return invalid(error.error, error.field);
