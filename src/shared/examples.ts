@@ -25,6 +25,7 @@ export const EMAIL_TIPS: readonly EmailTip[] = [
   { title: 'Short', detail: '50 to 125 words. Most people read it on a phone, between other things.' },
   { title: 'One button, named for what it does', detail: '"Set up saved replies", never "Click here" or "Learn more".' },
   { title: 'Make it look like your product, at its best', detail: 'Your colors and feel, a header band with a small label and a big headline, numbers in a real table, side points in boxes with an emoji, one centered button. It should look like your website sent it, and like something you would click. The prompt asks for this.' },
+  { title: 'Write for where they are', detail: 'Not started people need the one step to start, Free only people a reason to pay, Paying people a reason to keep going. Pick the group under Who gets it, and name it at the end of the prompt.' },
   { title: 'Fits every screen', detail: 'Read it on a small phone, a big phone and a computer, and in dark mode. Nothing cut off, nothing scrolling sideways.' },
   { title: 'Show it working, as a real picture', detail: 'Email apps throw away drawings made in HTML. Draw it, take a screenshot, add it under Pictures, and use its link.' },
   { title: 'Only what you can back up', detail: 'No made-up numbers, quotes or "trusted by thousands". It goes out under the brand\'s name.' },

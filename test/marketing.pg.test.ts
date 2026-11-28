@@ -427,7 +427,7 @@ describe.skipIf(!ROOT_URL)('Marketing emails (pg)', () => {
     expect(left.map((r) => r.user_id)).toEqual(['usr_agency', 'usr_creator']);
     expect(left.every((r) => r.email_id)).toBe(true);
     expect((await page()).sent[0]?.unsubscribed).toBe(2);
-    expect((await page()).audience).toEqual({ count: 1, unsubscribed: 2 });
+    expect((await page()).audience).toEqual({ count: 1, unsubscribed: 2, waiting: 0, ungrouped: 0 });
 
     // Undo.
     await app.routeHandlers.POST(request(path(link('agency@example.test')), { raw: 'action=resubscribe', type: 'application/x-www-form-urlencoded' }));
@@ -613,5 +613,172 @@ describe.skipIf(!ROOT_URL)('Marketing emails (pg)', () => {
     expect((await app.sendDue()).state).toBe('paused');
     expect(await statusOf(id)).toBe('sending');
     expect((await sql<{ last_error: string }[]>`select last_error from marketing_emails where id = ${id}`)[0]?.last_error).toContain('could not list');
+  });
+
+  // ---- customer groups, new accounts, Repeat (0002) ----
+
+  const withGroups = (paying: string | null = 'Pays for an account') =>
+    createMarketingEmails({ ...fakeConfig({ db: () => sql, out, recipients: async () => people }), customerGroups: { goal: 'Linked a creator', paying } }, { sleep: async () => undefined });
+  const groupedPeople = (): MarketingRecipient[] => [
+    { id: 'usr_new', email: 'new@example.test', reachedGoal: false, paying: false, audiences: ['agency'] },
+    { id: 'usr_free', email: 'free@example.test', reachedGoal: true, paying: false, audiences: ['agency'] },
+    { id: 'usr_pay', email: 'pay@example.test', reachedGoal: true, paying: true, audiences: ['creator'] },
+    { id: 'usr_unknown', email: 'unknown@example.test' },
+  ];
+  const turnRepeatOn = async () => expect((await post('/api/marketing-emails/manage/settings', { repeat: true })).status).toBe(200);
+  const queued = async () => (await page()).queue.map((e) => `${e.subject}${e.repeat ? ' (again)' : ''}`);
+
+  test("customer groups: each written email reaches only its groups, narrowed by the app's own groups, and the page counts each group", async () => {
+    people = groupedPeople();
+    app = withGroups();
+    await newEmail('Link your first creator', { groups: ['not-started'] });
+    await newEmail('Pricing for agencies', { groups: ['free', 'paying'], audience: ['agency'] });
+    await newEmail('For everyone');
+    const answer = await page();
+    expect(answer.customerGroups.map((g) => [g.key, g.label, g.count])).toEqual([
+      ['not-started', 'Not started', 1],
+      ['free', 'Free only', 1],
+      ['paying', 'Paying', 1],
+    ]);
+    expect(answer.audience).toEqual({ count: 4, unsubscribed: 0, waiting: 0, ungrouped: 1 });
+    expect(answer.queue.map((e) => [e.subject, e.groups, e.reach])).toEqual([
+      ['Link your first creator', ['not-started'], 1],
+      ['Pricing for agencies', ['free', 'paying'], 1],
+      ['For everyone', [], 4],
+    ]);
+    expect(answer.facts.groups.map((g) => g.key)).toEqual(['not-started', 'free', 'paying']);
+
+    await slotDue(sql, 30);
+    await app.sendDue();
+    expect(out.sent.map((e) => e.to)).toEqual(['new@example.test']);
+    await slotDue(sql, 20);
+    await app.sendDue();
+    // Free only and Paying, and only agencies: the paying creator is left out.
+    expect(out.sent.slice(1).map((e) => e.to)).toEqual(['free@example.test']);
+    await slotDue(sql, 10);
+    await app.sendDue();
+    // Everyone, the person in no group too.
+    expect(out.sent.slice(2).map((e) => e.to)).toEqual(['new@example.test', 'free@example.test', 'pay@example.test', 'unknown@example.test']);
+  });
+
+  test('a product with no free plan has Not started and Started; an email saved for Free only still reaches Started', async () => {
+    people = groupedPeople();
+    app = withGroups();
+    await newEmail('For paying customers', { groups: ['paying'] });
+    app = withGroups(null);
+    expect((await page()).customerGroups.map((g) => [g.key, g.count])).toEqual([
+      ['not-started', 1],
+      ['started', 2],
+    ]);
+    await slotDue(sql, 2);
+    await app.sendDue();
+    expect(out.sent.map((e) => e.to)).toEqual(['free@example.test', 'pay@example.test']);
+  });
+
+  test('an email can only be for the groups the app has; with groups turned off later, it goes to everyone', async () => {
+    const refused = await post('/api/marketing-emails/manage/emails', { kind: 'feature', subject: 'X', html: emailHtml('X'), groups: ['free'] });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: { param: string; message: string } }).error).toMatchObject({ param: 'groups', message: "This app doesn't sort people into customer groups yet." });
+
+    people = groupedPeople();
+    app = withGroups();
+    const wrong = await post('/api/marketing-emails/manage/emails', { kind: 'feature', subject: 'X', html: emailHtml('X'), groups: ['started'] });
+    expect(wrong.status).toBe(400);
+    await newEmail('Only the new ones', { groups: ['not-started'] });
+
+    // The app stops giving the groups: nobody is left without the email.
+    app = make();
+    await slotDue(sql, 2);
+    await app.sendDue();
+    expect(out.sent).toHaveLength(4);
+  });
+
+  test('new accounts wait out their first 10 days; an account with no sign-up date does not wait', async () => {
+    const day = 24 * 60 * 60 * 1000;
+    people = [
+      { id: 'usr_fresh', email: 'fresh@example.test', signedUpAt: new Date(Date.now() - 3 * day) },
+      { id: 'usr_settled', email: 'settled@example.test', signedUpAt: new Date(Date.now() - 11 * day).toISOString() },
+      { id: 'usr_undated', email: 'undated@example.test' },
+    ];
+    app = make();
+    await newEmail('Hello');
+    expect((await page()).audience).toMatchObject({ count: 2, waiting: 1 });
+    expect((await page()).queue[0]?.reach).toBe(2);
+    await slotDue(sql, 2);
+    await app.sendDue();
+    expect(out.sent.map((e) => e.to)).toEqual(['settled@example.test', 'undated@example.test']);
+  });
+
+  test('Repeat: a written email that went out goes back to the end of the line, once; roundups go out once; off by default', async () => {
+    await newEmail('First');
+    await newEmail('Second');
+    await slotDue(sql, 40);
+    await app.sendDue();
+    // Off: nothing comes back.
+    expect(await queued()).toEqual(['Second']);
+
+    await turnRepeatOn();
+    expect((await page()).settings.repeat).toBe(true);
+    await slotDue(sql, 30);
+    await app.sendDue();
+    expect(await queued()).toEqual(['Second (again)']);
+    const copies = await sql<{ n: number }[]>`select count(*)::int as n from marketing_emails where repeat_of is not null`;
+    expect(copies[0]?.n).toBe(1);
+
+    // A roundup is news: it never comes back.
+    await newPost('Dark mode');
+    await page(); // the roundup joins the line
+    await sql`update marketing_emails set position = 0 where kind = 'roundup' and status = 'queued'`;
+    expect((await page()).queue.map((e) => e.kind)).toEqual(['roundup', 'feature']);
+    await slotDue(sql, 20);
+    expect((await app.sendDue()).state).toBe('sent');
+    expect((await page()).queue.map((e) => e.kind)).toEqual(['feature']);
+  });
+
+  test('the same email twice within 12 weeks: the copy skips who got it and reaches the rest; after 12 weeks everyone again', async () => {
+    people = [
+      { id: 'usr_a', email: 'a@example.test' },
+      { id: 'usr_b', email: 'b@example.test' },
+    ];
+    await turnRepeatOn();
+    await newEmail('Evergreen');
+    await slotDue(sql, 30);
+    await app.sendDue();
+    expect(out.sent.map((e) => e.to)).toEqual(['a@example.test', 'b@example.test']);
+
+    // Someone new joins; the copy reaches only them.
+    people = [...people, { id: 'usr_c', email: 'c@example.test' }];
+    await slotDue(sql, 20);
+    const pass = await app.sendDue();
+    expect(pass).toMatchObject({ state: 'sent', sent: 1 });
+    expect(out.sent.slice(2).map((e) => e.to)).toEqual(['c@example.test']);
+
+    // Thirteen weeks on, the next copy reaches all three again.
+    await sql`update marketing_deliveries set created_at = now() - interval '91 days'`;
+    await slotDue(sql, 10);
+    await app.sendDue();
+    expect(out.sent.slice(3).map((e) => e.to)).toEqual(['a@example.test', 'b@example.test', 'c@example.test']);
+  });
+
+  test('Send again puts a written email that went out back in the line; not a waiting one, not a roundup', async () => {
+    const first = await newEmail('Worth repeating');
+    const waiting = await newEmail('Still waiting');
+    await slotDue(sql, 2);
+    await app.sendDue();
+    const again = await post(`/api/marketing-emails/manage/emails/${first}/again`, {});
+    expect(again.status).toBe(201);
+    expect(await queued()).toEqual(['Still waiting', 'Worth repeating (again)']);
+    expect((await post(`/api/marketing-emails/manage/emails/${waiting}/again`, {})).status).toBe(404);
+    expect((await post(`/api/marketing-emails/manage/emails/${crypto.randomUUID()}/again`, {})).status).toBe(404);
+
+    await sql`delete from marketing_emails where status = 'queued'`;
+    await newPost('Dark mode');
+    await slotDue(sql, 1);
+    await app.sendDue();
+    const roundup = (await page()).sent.find((e) => e.kind === 'roundup');
+    expect(roundup).toBeTruthy();
+    expect((await post(`/api/marketing-emails/manage/emails/${roundup?.id}/again`, {})).status).toBe(400);
+    // Only the page's managers: anyone else is told there is no such page.
+    expect((await post(`/api/marketing-emails/manage/emails/${first}/again`, {}, 'agency')).status).toBe(404);
   });
 });

@@ -1,9 +1,10 @@
 'use client';
 
-// "Change schedule": how often, the day and the time emails go out, and
-// whether new What's New posts become a roundup email on their own.
+// "Change schedule": how often, the day and the time emails go out, whether
+// new What's New posts become a roundup email on their own, and Repeat.
 import { useState } from 'react';
 import type { MarketingSettings } from '../shared/api';
+import { REPEAT_GAP_DAYS } from '../shared/groups';
 import { describeSchedule, formatClock, SEND_TIMES, WEEKDAY_NAMES, type Cadence } from '../shared/schedule';
 import { Button, Checkbox, Dialog, DialogContent, Field, InlineError, Select, Spinner } from '../ui/ui-deps';
 import { useSaveSettings } from './api';
@@ -29,6 +30,7 @@ export function ScheduleDialog({ settings, whatsNew, onClose }: { settings: Mark
   const [weekday, setWeekday] = useState(String(settings.weekday));
   const [time, setTime] = useState(settings.time);
   const [roundups, setRoundups] = useState(settings.roundups);
+  const [repeat, setRepeat] = useState(settings.repeat);
   const save = useSaveSettings();
   const preview = describeSchedule({ cadence, weekday: Number(weekday), time, firstSendOn: null, timeZone: settings.timeZone });
 
@@ -41,7 +43,7 @@ export function ScheduleDialog({ settings, whatsNew, onClose }: { settings: Mark
         footer={
           <>
             <Dialog.Close render={<Button variant="ghost" />}>Cancel</Dialog.Close>
-            <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ cadence, weekday: Number(weekday), time, roundups }, { onSuccess: onClose })}>
+            <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ cadence, weekday: Number(weekday), time, roundups, repeat }, { onSuccess: onClose })}>
               {save.isPending ? <Spinner /> : null}
               Save schedule
             </Button>
@@ -66,6 +68,13 @@ export function ScheduleDialog({ settings, whatsNew, onClose }: { settings: Mark
               Turn What&apos;s New posts into a roundup email
             </Checkbox>
           ) : null}
+          <Checkbox
+            checked={repeat}
+            onCheckedChange={setRepeat}
+            description={`When a written email has gone out, it goes back to the end of the line, so the line keeps going. Nobody gets the same email twice within ${REPEAT_GAP_DAYS / 7} weeks. Roundups go out once.`}
+          >
+            Repeat the line
+          </Checkbox>
           {save.error ? <InlineError error={save.error} /> : null}
         </div>
       </DialogContent>

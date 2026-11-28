@@ -9,13 +9,17 @@
 //   goes. There is never more than one waiting.
 // - Only waiting emails can be changed, moved or removed; a roundup is never
 //   removed by hand (turn its posts' email off, or turn roundups off).
+// - With Repeat on, a written email that went out goes back to the end of
+//   the line as a copy (the sender does it); Send again does the same for
+//   one email by hand. A copy remembers the first email of its family, so
+//   nobody gets the same email twice within 12 weeks.
 import { randomUUID } from 'node:crypto';
 import type { ConfigCore, MarketingSql } from '../config';
 import type { EmailInput, MarketingSettings, PostView, QueuedEmail, SentEmail, SettingsInput } from '../shared/api';
 import { roundupSubject } from '../shared/email';
 import { LIMITS } from '../shared/limits';
 import { CADENCES, dueSlot, isoDate, localDate, SEND_TIMES, slotsAfter, type Cadence, type Schedule } from '../shared/schedule';
-import { isFieldError, readAudience, readHtml, type FieldError } from './fields';
+import { isFieldError, readAudience, readGroups, readHtml, type FieldError } from './fields';
 import { roundupPost, roundupPostRows, waitingPostRows } from './roundup';
 
 type SettingsRow = {
@@ -25,6 +29,7 @@ type SettingsRow = {
   send_time: string;
   first_send_on: string | Date | null;
   roundups: boolean;
+  repeat: boolean;
 };
 
 export type EmailRow = {
@@ -38,6 +43,8 @@ export type EmailRow = {
   body: string;
   html: string;
   audience: string[];
+  groups: string[];
+  repeat_of: string | null;
   slot_at: Date | null;
   started_at: Date | null;
   finished_at: Date | null;
@@ -52,7 +59,7 @@ function dateText(value: string | Date | null): string | null {
 }
 
 export async function readSettings(sql: MarketingSql, config: Pick<ConfigCore, 'timeZone'>): Promise<MarketingSettings> {
-  const rows = await sql<SettingsRow[]>`select sending, cadence, weekday, send_time, first_send_on::text as first_send_on, roundups from marketing_settings where id = 1`;
+  const rows = await sql<SettingsRow[]>`select sending, cadence, weekday, send_time, first_send_on::text as first_send_on, roundups, repeat from marketing_settings where id = 1`;
   const row = rows[0];
   return {
     sending: row?.sending ?? false,
@@ -61,6 +68,7 @@ export async function readSettings(sql: MarketingSql, config: Pick<ConfigCore, '
     time: row?.send_time ?? '10:00',
     firstSendOn: dateText(row?.first_send_on ?? null),
     roundups: row?.roundups ?? true,
+    repeat: row?.repeat ?? false,
     timeZone: config.timeZone,
   };
 }
@@ -71,7 +79,7 @@ export function scheduleOf(settings: MarketingSettings): Schedule {
 
 /** The schedule change from the page, checked. */
 export function readSettingsInput(body: Record<string, unknown>): SettingsInput | FieldError {
-  const out: { sending?: boolean; cadence?: Cadence; weekday?: number; time?: string; roundups?: boolean } = {};
+  const out: { sending?: boolean; cadence?: Cadence; weekday?: number; time?: string; roundups?: boolean; repeat?: boolean } = {};
   if (body.sending !== undefined) {
     if (typeof body.sending !== 'boolean') return { error: 'Turn sending on or off.', field: 'sending' };
     out.sending = body.sending;
@@ -92,6 +100,10 @@ export function readSettingsInput(body: Record<string, unknown>): SettingsInput 
     if (typeof body.roundups !== 'boolean') return { error: 'Turn roundups on or off.', field: 'roundups' };
     out.roundups = body.roundups;
   }
+  if (body.repeat !== undefined) {
+    if (typeof body.repeat !== 'boolean') return { error: 'Turn Repeat on or off.', field: 'repeat' };
+    out.repeat = body.repeat;
+  }
   return out;
 }
 
@@ -111,11 +123,11 @@ export async function saveSettings(sql: MarketingSql, config: Pick<ConfigCore, '
     firstSendOn = first ? isoDate(localDate(first, config.timeZone)) : null;
   }
   await sql`
-    insert into marketing_settings (id, sending, cadence, weekday, send_time, first_send_on, roundups, updated_by, updated_at)
-    values (1, ${next.sending}, ${next.cadence}, ${next.weekday}, ${next.time}, ${firstSendOn}, ${next.roundups}, ${by}, now())
+    insert into marketing_settings (id, sending, cadence, weekday, send_time, first_send_on, roundups, repeat, updated_by, updated_at)
+    values (1, ${next.sending}, ${next.cadence}, ${next.weekday}, ${next.time}, ${firstSendOn}, ${next.roundups}, ${next.repeat}, ${by}, now())
     on conflict (id) do update set
       sending = excluded.sending, cadence = excluded.cadence, weekday = excluded.weekday, send_time = excluded.send_time,
-      first_send_on = excluded.first_send_on, roundups = excluded.roundups, updated_by = excluded.updated_by, updated_at = now()
+      first_send_on = excluded.first_send_on, roundups = excluded.roundups, repeat = excluded.repeat, updated_by = excluded.updated_by, updated_at = now()
   `;
   if (input.roundups === false) await sql`delete from marketing_emails where kind = 'roundup' and status = 'queued'`;
   return { ...next, firstSendOn };
@@ -155,6 +167,9 @@ export function emailView(config: ConfigCore, row: EmailRow, posts: readonly Pos
     body: row.body,
     html: row.html,
     audience: row.audience,
+    groups: (row.groups ?? []) as QueuedEmail['groups'],
+    repeat: row.repeat_of !== null && row.repeat_of !== undefined,
+    reach: null,
     slotAt: row.slot_at?.toISOString() ?? null,
     posts,
     progress,
@@ -260,7 +275,7 @@ function text(value: unknown): string {
 }
 
 /** An email from the editor, checked. A roundup takes only its words; its posts come from What's New. */
-export function readEmailInput(body: Record<string, unknown>, config: Pick<ConfigCore, 'audiences'>): EmailInput | FieldError {
+export function readEmailInput(body: Record<string, unknown>, config: Pick<ConfigCore, 'audiences' | 'customerGroups'>): EmailInput | FieldError {
   const kind = body.kind;
   if (kind !== 'feature' && kind !== 'roundup') return { error: 'Pick what kind of email it is.', field: 'kind' };
   const subject = text(body.subject).replace(/\s+/g, ' ');
@@ -279,19 +294,44 @@ export function readEmailInput(body: Record<string, unknown>, config: Pick<Confi
   if (isFieldError(html)) return html;
   const audience = readAudience(body, config);
   if (isFieldError(audience)) return audience;
-  return { kind, subject, preheader, html, audience };
+  const groups = readGroups(body, config);
+  if (isFieldError(groups)) return groups;
+  return { kind, subject, preheader, html, audience, groups };
 }
 
 /** Puts a written email at the end of the line. Answers its id. */
 export async function createEmail(sql: MarketingSql, input: Extract<EmailInput, { kind: 'feature' }>, by: string): Promise<string> {
   const id = randomUUID();
   await sql`
-    insert into marketing_emails (id, kind, status, position, subject, preheader, html, audience, created_by, updated_by)
+    insert into marketing_emails (id, kind, status, position, subject, preheader, html, audience, groups, created_by, updated_by)
     select ${id}, 'feature', 'queued', coalesce(max(position), 0) + 1, ${input.subject}, ${input.preheader}, ${input.html},
-           ${input.audience as string[]}::text[], ${by}, ${by}
+           ${input.audience as string[]}::text[], ${input.groups as string[]}::text[], ${by}, ${by}
     from marketing_emails where status = 'queued'
   `;
   return id;
+}
+
+/**
+ * Puts a copy of a written email that went out at the end of the line, as
+ * the same email: it remembers the first one of its family, so nobody gets
+ * it twice within 12 weeks. Repeat calls it when an email has gone out, and
+ * Send again for one by hand. Answers the copy's id; null when there is no
+ * such email that went out; 'roundup' for a roundup (news goes out once).
+ */
+export async function queueCopy(sql: MarketingSql, id: string, by: string | null): Promise<string | 'roundup' | null> {
+  const rows = await sql<{ kind: string }[]>`select kind from marketing_emails where id = ${id} and status in ('sent', 'stopped')`;
+  const row = rows[0];
+  if (!row) return null;
+  if (row.kind !== 'feature') return 'roundup';
+  const copy = randomUUID();
+  await sql`
+    insert into marketing_emails (id, kind, status, position, subject, preheader, html, audience, groups, repeat_of, created_by, updated_by)
+    select ${copy}, 'feature', 'queued',
+           coalesce((select max(position) from marketing_emails where status = 'queued'), 0) + 1,
+           e.subject, e.preheader, e.html, e.audience, e.groups, coalesce(e.repeat_of, e.id), ${by}, ${by}
+    from marketing_emails e where e.id = ${id}
+  `;
+  return copy;
 }
 
 /** Changes a waiting email. 'kind' when the input is the other kind, null when there is no such waiting email. */
@@ -309,7 +349,7 @@ export async function updateEmail(sql: MarketingSql, id: string, input: EmailInp
   } else {
     await sql`
       update marketing_emails set subject = ${input.subject}, preheader = ${input.preheader}, html = ${input.html}, audience = ${input.audience as string[]}::text[],
-        updated_by = ${by}, updated_at = now()
+        groups = ${input.groups as string[]}::text[], updated_by = ${by}, updated_at = now()
       where id = ${id} and status = 'queued'
     `;
   }

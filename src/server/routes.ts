@@ -14,6 +14,7 @@
  *   DELETE manage/emails/<id>
  *   POST   manage/emails/<id>/move { direction: 'up' | 'down' }
  *   POST   manage/emails/<id>/stop
+ *   POST   manage/emails/<id>/again  a written email that went out, back at the end of the line
  *   GET    manage/emails/<id>/view  a sent email as it went out
  *   POST   manage/test            sends the email in the body to the person asking, marked as a test
  *   GET    manage/images          the pictures so far, with their links
@@ -29,10 +30,11 @@
  * except pictures.
  */
 import type { MarketingSql, MarketingUser, ResolvedConfig } from '../config';
-import { emailBrand } from '../config';
-import type { ManageEmailsAnswer, PromptFacts } from '../shared/api';
+import { emailBrand, isForPerson } from '../config';
+import type { CustomerGroupKey, ManageEmailsAnswer, PromptFacts, QueuedEmail } from '../shared/api';
 import { campaignName, renderEmail } from '../shared/email';
 import { LIMITS } from '../shared/limits';
+import { groupOf, isNewAccount } from '../shared/groups';
 import { describeSchedule } from '../shared/schedule';
 import { isFieldError, isUuid } from './fields';
 import { apiError, fromOwnPage, invalid, json, manager, noContent, notFound, oneLine, readBytesUpTo, readJson, signedIn, unavailable } from './http';
@@ -43,6 +45,7 @@ import {
   isUnsubscribed,
   moveEmail,
   postsOf,
+  queueCopy,
   queueView,
   readEmailInput,
   readSettings,
@@ -66,6 +69,12 @@ export type RouteHandler = (request: Request) => Promise<Response>;
 export type MarketingRouteHandlers = Readonly<{ GET: RouteHandler; POST: RouteHandler; DELETE: RouteHandler }>;
 
 const AUDIENCE_CACHE_MS = 5 * 60 * 1000;
+
+/** One person on the app's list, as the page counts them: never an address. */
+type Counted = Readonly<{ id: string; group: CustomerGroupKey | null; audiences: readonly string[]; signedUpAt: Date | string | null }>;
+
+/** Who the page counts now: everyone on the app's list who has not unsubscribed, the new accounts apart. */
+type Audience = Readonly<{ ready: readonly Counted[]; waiting: number; unsubscribed: number }> | null;
 /** A request that carries an email's HTML: the page itself, written as JSON (quotes and line breaks escaped), plus the other fields. */
 const HTML_BODY_MAX = LIMITS.html * 2 + 64 * 1024;
 
@@ -76,36 +85,51 @@ export function imagePath(config: Pick<ResolvedConfig, 'basePath' | 'siteUrl'>, 
 }
 
 export function createRouteHandlers<User extends MarketingUser>(config: ResolvedConfig<User>, sender: Sender): MarketingRouteHandlers {
-  let audienceCache: { at: number; ids: string[] | null } | null = null;
-  const facts: PromptFacts = { appName: config.brand.name, siteUrl: config.siteUrl, brandColor: config.brand.color };
+  let audienceCache: { at: number; people: Counted[] | null } | null = null;
+  const facts: PromptFacts = { appName: config.brand.name, siteUrl: config.siteUrl, brandColor: config.brand.color, groups: config.customerGroups };
 
   function fieldError(error: { error: string; field: string }): Response {
     return invalid(error.error, error.field);
   }
 
-  async function audienceCount(sql: MarketingSql): Promise<number | null> {
+  /** The app's list, read at most every 5 minutes, as the page counts it. Null when the app can't list them right now. */
+  async function audience(sql: MarketingSql): Promise<Audience> {
     if (!audienceCache || Date.now() - audienceCache.at > AUDIENCE_CACHE_MS) {
-      let ids: string[] | null = null;
+      let people: Counted[] | null = null;
       try {
         const list = await config.recipients();
         if (Array.isArray(list)) {
           const emails = new Set<string>();
-          ids = [];
+          people = [];
           for (const person of list) {
             const email = typeof person?.email === 'string' ? person.email.trim().toLowerCase() : '';
             if (!person?.id || !email.includes('@') || emails.has(email)) continue;
             emails.add(email);
-            ids.push(person.id);
+            people.push({
+              id: person.id,
+              group: groupOf(config.customerGroups, person),
+              audiences: Array.isArray(person.audiences) ? person.audiences : [],
+              signedUpAt: person.signedUpAt ?? null,
+            });
           }
         }
       } catch (error) {
         config.log('[Marketing emails] the app could not list who gets the emails', error);
       }
-      audienceCache = { at: Date.now(), ids };
+      audienceCache = { at: Date.now(), people };
     }
-    if (!audienceCache.ids) return null;
+    if (!audienceCache.people) return null;
     const unsubscribed = new Set((await sql<{ user_id: string }[]>`select user_id from marketing_unsubscribes`).map((row) => row.user_id));
-    return audienceCache.ids.filter((id) => !unsubscribed.has(id)).length;
+    const now = new Date();
+    const allowed = audienceCache.people.filter((person) => !unsubscribed.has(person.id));
+    const ready = allowed.filter((person) => !isNewAccount(person.signedUpAt, now));
+    return { ready, waiting: allowed.length - ready.length, unsubscribed: unsubscribed.size };
+  }
+
+  /** How many people a written email reaches now; null for a roundup (each person gets their posts) or when the list can't be read. */
+  function reachOf(people: Audience, email: QueuedEmail): number | null {
+    if (!people || email.kind !== 'feature') return null;
+    return people.ready.filter((person) => isForPerson(config, email, person)).length;
   }
 
   // ---- anyone signed in ----
@@ -136,25 +160,32 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
     const { sql } = ctx;
     const settings = await readSettings(sql, config);
     await syncRoundup(sql, config, settings);
-    const [queue, sending, sent, count, unsubscribed, hasWhatsNew] = await Promise.all([
+    const [queue, sending, sent, people, unsubscribed, hasWhatsNew] = await Promise.all([
       queueView(sql, config, settings),
       sendingView(sql, config),
       sentView(sql, config),
-      audienceCount(sql),
+      audience(sql),
       unsubscribedCount(sql),
       config.whatsNew ? whatsNewInstalled(sql) : Promise.resolve(false),
     ]);
+    const grouped = config.customerGroups.length > 0;
     const answer: ManageEmailsAnswer = {
       missing: config.missing,
       settings,
       scheduleText: describeSchedule(settings),
       nextSlots: queue.nextSlots,
-      queue: queue.queue,
-      sending,
+      queue: queue.queue.map((email) => ({ ...email, reach: reachOf(people, email) })),
+      sending: sending ? { ...sending, reach: reachOf(people, sending) } : null,
       sent,
-      audience: { count, unsubscribed },
+      audience: {
+        count: people ? people.ready.length : null,
+        unsubscribed,
+        waiting: people?.waiting ?? 0,
+        ungrouped: grouped && people ? people.ready.filter((person) => person.group === null).length : 0,
+      },
       brand: emailBrand(config),
       audiences: config.audiences,
+      customerGroups: config.customerGroups.map((group) => ({ ...group, count: people ? people.ready.filter((person) => person.group === group.key).length : null })),
       testTo: typeof ctx.user.email === 'string' && ctx.user.email.includes('@') ? ctx.user.email : null,
       roundupPosts: queue.roundupPosts,
       whatsNew: hasWhatsNew,
@@ -224,6 +255,15 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
     if (ctx instanceof Response) return ctx;
     if (!(await stopEmail(ctx.sql, id, ctx.user.id))) return apiError('not_found', 'email_not_sending', 'That email is not going out right now.');
     return noContent();
+  }
+
+  async function again(request: Request, id: string): Promise<Response> {
+    const ctx = await manager(request, config);
+    if (ctx instanceof Response) return ctx;
+    const copy = await queueCopy(ctx.sql, id, ctx.user.id);
+    if (copy === null) return apiError('not_found', 'email_not_sent', "That email hasn't gone out, so there is nothing to send again.");
+    if (copy === 'roundup') return invalid('A roundup goes out once: its posts are news.', 'kind');
+    return json({ id: copy }, 201);
   }
 
   async function view(request: Request, id: string): Promise<Response> {
@@ -381,6 +421,7 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
       if (a === 'manage' && b === 'emails' && isUuid(c) && parts.length === 3) return changeEmail(request, c);
       if (a === 'manage' && b === 'emails' && isUuid(c) && d === 'move' && parts.length === 4) return move(request, c);
       if (a === 'manage' && b === 'emails' && isUuid(c) && d === 'stop' && parts.length === 4) return stop(request, c);
+      if (a === 'manage' && b === 'emails' && isUuid(c) && d === 'again' && parts.length === 4) return again(request, c);
       return notFound();
     }
 

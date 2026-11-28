@@ -5,12 +5,21 @@
 [@arvo/signup-funnel](https://github.com/Arvo-Devs/signup-funnel): one
 package, installed in each app pinned to a commit.
 
-It gives an app four things:
+It gives an app five things:
 
 - **Admin › Marketing emails**: a steady schedule ("every other Tuesday at
   10 AM"), a line of emails each lined up on its date, and a switch. While
   sending is on, the first email in line goes out on each date to everyone
   who allows marketing emails, with nobody clicking anything.
+- **Customer groups, the same in every product**: **Not started** (signed
+  up, hasn't reached the product's goal), **Free only** (reached it, doesn't
+  pay) and **Paying**. Each email can be for some of them, the page counts
+  each one, and the prompt writes for where those people are. **Repeat**
+  keeps the line going: a written email that went out goes back to the end,
+  and nobody gets the same one twice within 12 weeks. Nobody gets a
+  marketing email in their first 10 days, while Retention emails writes to
+  them. Each product fills the groups in from its own data (section 1,
+  "Customer groups").
 - **Written emails as HTML**: **Copy the prompt**, run it in the product's repo with the best AI model at the
   time, paste the email it makes (or drop its file), and see it exactly as it
   arrives. **The prompt asks for the house look** (`src/shared/look.ts`): a
@@ -53,8 +62,9 @@ Pin to a **commit SHA** (tags move; the SHA is the pin):
 transpilePackages: ["@arvo/marketing-emails"],
 ```
 
-Copy `migrations/0001_marketing_emails.sql` into the app's migrations,
-unchanged. Updating means reading `git diff <old-sha>..<new-sha>` here,
+Copy every file in `migrations/` (`0001_marketing_emails.sql`,
+`0002_customer_groups_and_repeat.sql`) into the app's migrations, unchanged,
+in order. Updating means reading `git diff <old-sha>..<new-sha>` here,
 moving the SHA, installing, committing the lockfile, and copying any new
 migration.
 
@@ -112,11 +122,17 @@ export const marketingEmails = createMarketingEmails({
   from: 'Your app <updates@news.yourapp.com>',
   replyTo: 'support@yourapp.com',
   postalAddress: '123 Example Street, Anytown, CA 90000',
-  // Everyone who may get marketing email: active accounts with a confirmed email.
-  // The package leaves out whoever unsubscribed.
+  // The customer groups, in the product's own words ("Customer groups" below).
+  customerGroups: { goal: 'Linked a creator', paying: 'Pays for an account' },
+  // Everyone who may get marketing email: active accounts with a confirmed email,
+  // each with whether they reached the goal, whether they pay, and when they signed up.
+  // The package leaves out whoever unsubscribed. The tables are this product's own.
   recipients: async () => siteSql`
-    select id, email from users
-    where email_verified and banned is not true and deleted_at is null
+    select u.id, u.email, u.created_at as "signedUpAt",
+      exists (select 1 from linked_accounts a where a.owner_id = u.id) as "reachedGoal",
+      exists (select 1 from subscriptions s where s.user_id = u.id and s.status = 'active' and s.amount_cents > 0) as "paying"
+    from users u
+    where u.email_verified and u.banned is not true and u.deleted_at is null
   `,
   send: async (email) => {
     const { error } = await resend.emails.send({
@@ -141,13 +157,60 @@ export const marketingEmails = createMarketingEmails({
 | `canManage(user)` | Who may manage **Admin › Marketing emails**: Mass Access, or the Team import's check for that page. Everyone else gets "not found". |
 | `siteUrl`, `brand` | The site's public address (links, pictures and the unsubscribe page) and the name, logo and color the roundup is drawn with. |
 | `from`, `replyTo`, `postalAddress` | The sending address (on its own subdomain where you can, so complaints about marketing can't hurt sign-in codes and receipts), where replies go, and the address the law requires. |
-| `recipients`, `send` | Who may get the emails, read live, and how the app sends one. `perSecond` (default 2) keeps under the email service's limit. |
-| `audiences` | Optional groups, with the same keys What's New uses, so an email can be for some of them. Give each person's keys in `recipients`. |
+| `recipients`, `send` | Who may get the emails, read live, with each person's `reachedGoal`, `paying` and `signedUpAt` ("Customer groups" below), and how the app sends one. `perSecond` (default 2) keeps under the email service's limit. |
+| `customerGroups` | The product's goal and what paying means, in its own words: `{ goal: 'Linked a creator', paying: 'Pays for an account' }`, or `paying: null` with no free plan or trial. Leave it out until `recipients` answers for each person: every email then goes to everyone. |
+| `audiences` | Optional groups of the app's own (Agencies, Creators), with the same keys What's New uses: on an email they narrow its customer groups. Give each person's keys in `recipients`. |
 | `whatsNew` | The app's What's New page, when it has @arvo/whats-new in the same database. Turns on the roundup. `imagesPath` if its pictures aren't at `/api/whats-new/images`. |
 | `timeZone` | The time zone the schedule is in. Default `America/Los_Angeles`. |
 
 The page lists what is still missing ("The company's postal address…"), and
 sending can't be switched on until the list is empty.
+
+### Customer groups: fitting them to the product
+
+**Every product has the same three groups, and each product fills them in
+from its own data.** If you are the AI agent adding this import, answer the
+three questions below from the product's own code and tables, then check the
+counts on the page. Never guess an answer: when the code doesn't say, ask the
+Product Lead.
+
+| Group | Who | What its emails are about |
+|---|---|---|
+| **Not started** | Signed up, hasn't reached the goal yet | The one step to start, and what it gets them |
+| **Free only** | Reached the goal, doesn't pay | What paying gets them |
+| **Paying** | Pays | What's new, getting more out of it, the next thing to add |
+
+1. **The goal** (`customerGroups.goal`, and `reachedGoal` for each person):
+   the first thing that makes a sign-up a real user, the moment they get
+   what they came for. It is the **last step of the product's Sign-up
+   funnel**. With [@arvo/signup-funnel](https://github.com/Arvo-Devs/signup-funnel)
+   installed, use its goal step's words and read it from the same tables its
+   accounts query reads, so the two pages never disagree. Write it the way
+   the product says it, as something done: "Linked a creator", "Sent a first
+   request", "Voted". Give `reachedGoal` as true or false for everyone: a
+   person with neither is in no group, gets only emails for everyone, and the
+   page warns about them.
+2. **Paying** (`customerGroups.paying`, and `paying` for each person): pays
+   now, by the product's own billing tables: an active paid plan or
+   subscription. A free plan, a trial, or a plan that ended is not paying.
+   Where paying means something else (one-off purchases, say), ask the
+   Product Lead what counts, and write that rule in a comment above the
+   query. Write it in the product's words: "Pays for an account". **No free
+   plan and no trial:** give `paying: null`, and the groups are **Not
+   started** and **Started**.
+3. **When they signed up** (`signedUpAt`): when the account was made.
+   Nobody gets a marketing email in their first 10 days, roundups included:
+   Retention emails writes to them then.
+
+**The app's own groups stay as they are** (`audiences`: Agencies,
+Creators). On an email they narrow its customer groups: "Free only,
+agencies only".
+
+**Check it before sending goes on.** Admin › Marketing emails shows each
+group with how many people are in it. Count the goal and the paying in the
+database yourself and compare. The groups add up to everyone past their
+first 10 days, less anyone in no group; a warning there means the query
+leaves `reachedGoal` out for someone.
 
 ## 2. Routes
 
@@ -254,6 +317,29 @@ switch for both: `<MarketingEmailsSetting description="..." />`.
   (a bad key, a domain not verified): those five are given back, the page
   says why, and it tries again in 10 minutes. Nobody is skipped for it.
   **Stop sending** ends an email part way: nobody it hasn't reached gets it.
+- A written email for some customer groups reaches only them, and the app's
+  own groups narrow it further. No group picked is everyone. An email for
+  **Started** reaches **Free only** and **Paying**, and the other way round,
+  so emails keep their people when a product adds or drops a free plan. With
+  `customerGroups` left out, every email goes to everyone.
+- **New accounts wait 10 days**: nobody whose `signedUpAt` is under 10 days
+  old gets a marketing email. An account with no date doesn't wait.
+
+**Repeat**
+
+- Off in every install. **Change schedule › Repeat the line** turns it on.
+- While it's on, a written email that has gone out goes back to the end of
+  the line as a copy, once, by whichever server finished it. A roundup goes
+  out once (its posts are news), and a stopped email doesn't come back.
+- **Send again** on **Sent** puts one written email back at the end of the
+  line by hand, Repeat on or off.
+- **Nobody gets the same email twice within 12 weeks.** A copy skips everyone
+  who got that email, or another copy of it, in the last 12 weeks, and
+  reaches everyone else, like people who joined since. A copy you change
+  still counts as the same email.
+- **Coming up** says about how many weeks until each email comes back (the
+  line's length times the schedule), how many emails wait for each group,
+  and warns when it's under 12 weeks.
 
 **Written emails**
 
@@ -297,4 +383,5 @@ switch for both: `<MarketingEmailsSetting description="..." />`.
 `MARKETING_TEST_PG_URL` (a Postgres the tests may create databases on) it
 also runs everything against a real database, with a copy of What's New's
 posts table for the roundup: the line, the sender with two servers at once,
-crashes, refusals, stopping and unsubscribing. CI runs both.
+crashes, refusals, stopping and unsubscribing, the customer groups, the
+10-day wait, Repeat and the 12-week rule. CI runs both.

@@ -163,9 +163,8 @@ describe('examples and prompts', () => {
   });
 
   test('the prompt names the app and its site, and tells the AI what the page adds', () => {
-    const email = emailPrompt({ appName: 'Northwind', siteUrl: 'https://northwind.example', brandColor: '#0f766e' });
+    const email = emailPrompt({ appName: 'Northwind', siteUrl: 'https://northwind.example', brandColor: '#0f766e', groups: [] });
     expect(email).toContain('Make a marketing email for Northwind.');
-    // The house look, in the app's own color.
     // The product's own look from its repo, the page's color as the starting point, every screen size.
     expect(email).toContain("learn Northwind's own look from this repo");
     expect(email).toContain('The page\'s brand color is #0f766e');

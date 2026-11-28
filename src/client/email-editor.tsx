@@ -7,16 +7,17 @@
 // roundup only takes its words: its posts come from What's New. "Send me a
 // test" sends what is in the form to the person editing, without saving it.
 import { useMemo, useState } from 'react';
-import type { Audience, EmailBrand, EmailInput, PostView, PromptFacts, QueuedEmail } from '../shared/api';
+import type { Audience, CustomerGroup, CustomerGroupKey, EmailBrand, EmailInput, PostView, PromptFacts, QueuedEmail } from '../shared/api';
 import { campaignName, previewText, renderEmail, roundupHeadline, roundupSubject, type EmailContent } from '../shared/email';
 import { LIMITS } from '../shared/limits';
 import { emailPrompt } from '../shared/prompts';
-import { Button, Checkbox, Dialog, DialogContent, Field, InlineError, Input, Spinner, Textarea } from '../ui/ui-deps';
+import { Button, Dialog, DialogContent, Field, InlineError, Input, Spinner, Textarea } from '../ui/ui-deps';
 import { useSaveEmail, useSendTest } from './api';
 import { EmailFrame, InboxLine } from './email-preview';
 import { HtmlField } from './html-field';
 import { PicturesButton } from './pictures';
 import { PromptButton } from './prompt-dialog';
+import { WhoGetsIt } from './who-gets-it';
 
 function Counter({ value, max }: { value: string; max: number }) {
   return <span className={value.length > max ? 'font-medium text-danger-strong' : undefined}>{value.length}/{max}</span>;
@@ -31,14 +32,17 @@ export type EmailDraft = Readonly<{
   body: string;
   /** A written email's HTML. */
   html: string;
+  /** The app's own groups it is for. */
   audience: readonly string[];
+  /** The customer groups it is for. */
+  groups: readonly CustomerGroupKey[];
 }>;
 
 export function draftOf(email: QueuedEmail): EmailDraft {
-  return { kind: email.kind, subject: email.subject, preheader: email.preheader, headline: email.headline, body: email.body, html: email.html, audience: email.audience };
+  return { kind: email.kind, subject: email.subject, preheader: email.preheader, headline: email.headline, body: email.body, html: email.html, audience: email.audience, groups: email.groups };
 }
 
-export const EMPTY_DRAFT: EmailDraft = { kind: 'feature', subject: '', preheader: '', headline: '', body: '', html: '', audience: [] };
+export const EMPTY_DRAFT: EmailDraft = { kind: 'feature', subject: '', preheader: '', headline: '', body: '', html: '', audience: [], groups: [] };
 
 export function EmailEditor({
   id,
@@ -46,6 +50,7 @@ export function EmailEditor({
   brand,
   facts,
   audiences,
+  customerGroups,
   roundupPosts,
   testTo,
   canSend,
@@ -57,6 +62,8 @@ export function EmailEditor({
   brand: EmailBrand;
   facts: PromptFacts;
   audiences: readonly Audience[];
+  /** The product's customer groups, with how many people are in each now. */
+  customerGroups: readonly (CustomerGroup & { count?: number | null })[];
   /** The posts the roundup carries now. */
   roundupPosts: readonly PostView[];
   testTo: string | null;
@@ -74,7 +81,7 @@ export function EmailEditor({
 
   const input: EmailInput = roundup
     ? { kind: 'roundup', subject: draft.subject, preheader: draft.preheader, headline: draft.headline, body: draft.body }
-    : { kind: 'feature', subject: draft.subject, preheader: draft.preheader, html: draft.html, audience: draft.audience };
+    : { kind: 'feature', subject: draft.subject, preheader: draft.preheader, html: draft.html, audience: draft.audience, groups: draft.groups };
 
   const content: EmailContent = roundup
     ? { kind: 'roundup', subject: draft.subject, preheader: draft.preheader, headline: draft.headline, body: draft.body, posts: roundupPosts }
@@ -169,24 +176,20 @@ export function EmailEditor({
             ) : (
               <>
                 <HtmlField value={draft.html} onChange={(html) => set('html', html)} error={errorFor('html')} hint="Pictures go in by link from Pictures." />
-                {audiences.length ? (
-                  <fieldset className="flex flex-col gap-2">
-                    <legend className="mb-1 text-[13px] font-medium text-foreground">Who gets it</legend>
-                    {audiences.map((a) => (
-                      <Checkbox
-                        key={a.key}
-                        checked={draft.audience.includes(a.key)}
-                        onCheckedChange={(checked) => set('audience', checked ? [...draft.audience, a.key] : draft.audience.filter((k) => k !== a.key))}
-                      >
-                        {a.label}
-                      </Checkbox>
-                    ))}
-                    <p className="text-xs text-muted-foreground/80">{draft.audience.length ? 'Only the groups ticked get it.' : 'None ticked: everyone who allows marketing emails gets it.'}</p>
-                  </fieldset>
+                {audiences.length || customerGroups.length ? (
+                  <WhoGetsIt
+                    groups={customerGroups}
+                    audiences={audiences}
+                    pickedGroups={draft.groups}
+                    pickedAudience={draft.audience}
+                    onGroups={(groups) => set('groups', groups)}
+                    onAudience={(audience) => set('audience', audience)}
+                    appName={brand.name}
+                  />
                 ) : null}
               </>
             )}
-            {error && (!error.param || error.param === 'audience' || error.param === 'kind') ? <InlineError error={error} /> : null}
+            {error && (!error.param || error.param === 'audience' || error.param === 'groups' || error.param === 'kind') ? <InlineError error={error} /> : null}
             {test.isError ? <InlineError error={test.error} /> : null}
             {!testTo ? <p className="text-xs text-muted-foreground">Your account has no email address, so tests can&apos;t reach you.</p> : null}
           </div>

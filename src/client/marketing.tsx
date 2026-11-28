@@ -3,11 +3,13 @@
 // Admin › Marketing emails: what goes out and when. At the top, whether
 // sending is on, the next email and how many people it reaches, the schedule,
 // and New email. Then the email going out now (with Stop), and three tabs:
-// Coming up (the line, each email on its slot), Sent (what each reached) and
-// Ideas (how to write a good one, with examples).
-import { ArrowDown, ArrowUp, CalendarClock, Mail, Pencil, Plus, Trash2 } from 'lucide-react';
+// Coming up (the line, each email on its slot, who it is for, and how often
+// Repeat brings it back), Sent (what each reached, and Send again) and Ideas
+// (how to write a good one, with examples).
+import { ArrowDown, ArrowUp, CalendarClock, Mail, Pencil, Plus, Repeat2, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import type { ManageEmailsAnswer, QueuedEmail } from '../shared/api';
+import type { CustomerGroupKey, ManageEmailsAnswer, QueuedEmail } from '../shared/api';
+import { comesBackWeeks, REPEAT_GAP_DAYS } from '../shared/groups';
 import { formatSlot } from '../shared/schedule';
 import {
   Button,
@@ -56,6 +58,21 @@ function emailTitle(email: Pick<QueuedEmail, 'kind' | 'subject' | 'posts'>, bran
   return email.subject || 'No subject yet';
 }
 
+const GROUP_LABELS: Record<CustomerGroupKey, string> = { 'not-started': 'Not started', free: 'Free only', paying: 'Paying', started: 'Started' };
+
+/** Who an email goes to, in words: its customer groups and the app's own groups, or Everyone. */
+function whoText(email: Pick<QueuedEmail, 'kind' | 'groups' | 'audience'>, data: ManageEmailsAnswer): string {
+  if (email.kind === 'roundup') return 'Each person gets their posts';
+  const groups = data.customerGroups.length ? [...new Set(email.groups.map((key) => data.customerGroups.find((g) => g.key === key)?.label ?? GROUP_LABELS[key] ?? key))] : [];
+  const own = email.audience.map((key) => data.audiences.find((a) => a.key === key)?.label ?? key);
+  const parts = [groups.join(', '), own.join(', ')].filter(Boolean);
+  return parts.length ? parts.join(' · ') : 'Everyone';
+}
+
+function peopleText(n: number): string {
+  return `${formatNumber(n)} ${n === 1 ? 'person' : 'people'}`;
+}
+
 function KindChip({ kind }: { kind: 'roundup' | 'feature' }) {
   return (
     <span
@@ -98,6 +115,7 @@ function Marketing() {
   const tz = data.settings.timeZone;
   const next = data.queue[0] ?? null;
   const people = data.audience.count;
+  const nextPeople = next?.reach ?? people;
 
   return (
     <div className="flex flex-col gap-5">
@@ -111,12 +129,26 @@ function Marketing() {
             {data.settings.sending && next?.slotAt ? (
               <>
                 Next: <span className="font-medium text-foreground">{emailTitle(next, data.brand.name)}</span> on {formatSlot(next.slotAt, tz)}
-                {people !== null ? <>, to {formatNumber(people)} {people === 1 ? 'person' : 'people'}</> : null}.
+                {nextPeople !== null ? <>, to {peopleText(nextPeople)}</> : null}.
               </>
             ) : data.settings.sending ? (
               data.whatsNew ? "Nothing is waiting. Write an email, or publish a post on What's New and a roundup joins the line." : 'Nothing is waiting. Write an email and it takes the next date.'
             ) : (
-              <>Nothing goes out until you turn sending on.{people !== null ? <> {formatNumber(people)} {people === 1 ? 'person allows' : 'people allow'} marketing emails.</> : null}</>
+              <>
+                Nothing goes out until you turn sending on.
+                {people !== null ? (
+                  <>
+                    {' '}
+                    {formatNumber(people)} {people === 1 ? 'person allows' : 'people allow'} marketing emails
+                    {data.audience.waiting ? (
+                      <>
+                        , and {formatNumber(data.audience.waiting)} new {data.audience.waiting === 1 ? 'account joins' : 'accounts join'} after their first 10 days
+                      </>
+                    ) : null}
+                    .
+                  </>
+                ) : null}
+              </>
             )}
           </p>
           <button
@@ -180,6 +212,7 @@ function Marketing() {
           brand={data.brand}
           facts={data.facts}
           audiences={data.audiences}
+          customerGroups={data.customerGroups}
           roundupPosts={data.roundupPosts}
           testTo={data.testTo}
           canSend={ready}
@@ -193,7 +226,7 @@ function Marketing() {
         title="Start sending marketing emails?"
         consequence={
           next?.slotAt
-            ? `"${emailTitle(next, data.brand.name)}" goes out on ${formatSlot(next.slotAt, tz)}${people !== null ? ` to ${formatNumber(people)} ${people === 1 ? 'person' : 'people'}` : ''}. Then one email each time: ${data.scheduleText.toLowerCase()}. Turn it off any time.`
+            ? `"${emailTitle(next, data.brand.name)}" goes out on ${formatSlot(next.slotAt, tz)}${nextPeople !== null ? ` to ${peopleText(nextPeople)}` : ''}. Then one email each time: ${data.scheduleText.toLowerCase()}. Turn it off any time.`
             : `Emails go out ${data.scheduleText.toLowerCase()}, one each time, to everyone who allows them. Nothing is waiting yet. Turn it off any time.`
         }
         confirmLabel="Start sending"
@@ -210,7 +243,7 @@ function GoingOut({ email, data }: { email: QueuedEmail; data: ManageEmailsAnswe
   const [confirm, setConfirm] = useState(false);
   const done = email.progress?.sent ?? 0;
   const failed = email.progress?.failed ?? 0;
-  const total = data.audience.count;
+  const total = email.reach ?? data.audience.count;
   return (
     <Card className="p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -276,14 +309,28 @@ function ComingUp({ data, onEdit, onNew }: { data: ManageEmailsAnswer; onEdit: (
       </EmptyState>
     );
   }
+  const showWho = data.audiences.length > 0 || data.customerGroups.length > 0;
+  const back = data.settings.repeat ? comesBackWeeks(data.settings.cadence, data.queue.length) : null;
+  const gapWeeks = REPEAT_GAP_DAYS / 7;
+  const perGroup = data.customerGroups.length
+    ? [
+        ...data.customerGroups.map((group) => ({ label: group.label, n: data.queue.filter((e) => e.kind === 'feature' && e.groups.includes(group.key)).length })),
+        { label: 'everyone', n: data.queue.filter((e) => e.kind === 'roundup' || !e.groups.length).length },
+      ]
+    : [];
   return (
     <>
       {action.error ? <InlineError error={action.error} /> : null}
+      {data.audience.ungrouped > 0 ? (
+        <div role="status" className="rounded-xl border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning-strong">
+          {peopleText(data.audience.ungrouped)} {data.audience.ungrouped === 1 ? "isn't" : "aren't"} in a customer group: the app&apos;s list doesn&apos;t say whether they reached the goal. They get only emails for everyone until a developer fixes the list.
+        </div>
+      ) : null}
       <Table label="Emails waiting to go out">
         <THead>
           <Th>Goes out</Th>
           <Th>Email</Th>
-          {data.audiences.length ? <Th>Who gets it</Th> : null}
+          {showWho ? <Th>Who gets it</Th> : null}
           <Th align="right">
             <span className="sr-only">Actions</span>
           </Th>
@@ -300,6 +347,12 @@ function ComingUp({ data, onEdit, onNew }: { data: ManageEmailsAnswer; onEdit: (
                   <span className="font-medium [overflow-wrap:anywhere] text-foreground">{emailTitle(email, data.brand.name)}</span>
                   <span className="flex flex-wrap items-center gap-2">
                     <KindChip kind={email.kind} />
+                    {email.repeat ? (
+                      <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                        <Repeat2 className="size-3.5" aria-hidden />
+                        Again
+                      </span>
+                    ) : null}
                     {email.kind === 'roundup' ? (
                       <span className="text-xs text-muted-foreground">
                         {email.posts.length} {email.posts.length === 1 ? 'post' : 'posts'} so far
@@ -308,13 +361,10 @@ function ComingUp({ data, onEdit, onNew }: { data: ManageEmailsAnswer; onEdit: (
                   </span>
                 </button>
               </Td>
-              {data.audiences.length ? (
+              {showWho ? (
                 <Td className="text-[13px] text-muted-foreground">
-                  {email.kind === 'roundup'
-                    ? 'Each person gets their posts'
-                    : email.audience.length
-                      ? email.audience.map((key) => data.audiences.find((a) => a.key === key)?.label ?? key).join(', ')
-                      : 'Everyone'}
+                  <span className="text-foreground">{whoText(email, data)}</span>
+                  {email.reach !== null ? <p className="text-xs tabular-nums">{peopleText(email.reach)} now</p> : null}
                 </Td>
               ) : null}
               <Td align="right">
@@ -353,7 +403,22 @@ function ComingUp({ data, onEdit, onNew }: { data: ManageEmailsAnswer; onEdit: (
           ))}
         </TBody>
       </Table>
-      <p className="text-xs text-muted-foreground">One email goes out each time, the first in the line. Use the arrows to change the order.</p>
+      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <p>One email goes out each time, the first in the line. Use the arrows to change the order.</p>
+        {perGroup.length ? <p>In line: {perGroup.map((g) => `${g.n} for ${g.label}`).join(' · ')}. Take turns between the groups so each hears from you every few weeks.</p> : null}
+        {back !== null ? (
+          back >= gapWeeks ? (
+            <p className="inline-flex items-center gap-1.5">
+              <Repeat2 className="size-3.5" aria-hidden />
+              Repeat is on: each written email comes back after about {back} weeks.
+            </p>
+          ) : (
+            <p className="font-medium text-warning-strong">
+              Repeat is on, but each email would come back after about {back} {back === 1 ? 'week' : 'weeks'}. Nobody gets the same email twice within {gapWeeks} weeks, so the people who got it last time are skipped. Add emails until the line is {gapWeeks} weeks long.
+            </p>
+          )
+        ) : null}
+      </div>
       <ConfirmDialog
         open={Boolean(removing)}
         onOpenChange={(open) => (!open ? setRemoving(null) : undefined)}
@@ -371,7 +436,9 @@ function ComingUp({ data, onEdit, onNew }: { data: ManageEmailsAnswer; onEdit: (
 
 function Sent({ data }: { data: ManageEmailsAnswer }) {
   const [viewing, setViewing] = useState<string | null>(null);
+  const [again, setAgain] = useState<readonly string[]>([]);
   const view = useSentEmail(viewing);
+  const action = useEmailAction();
   if (!data.sent.length) {
     return (
       <EmptyState icon={Mail} title="Nothing has gone out yet">
@@ -381,6 +448,7 @@ function Sent({ data }: { data: ManageEmailsAnswer }) {
   }
   return (
     <>
+      {action.error ? <InlineError error={action.error} /> : null}
       <Table label="Emails that went out">
         <THead>
           <Th>Went out</Th>
@@ -388,6 +456,9 @@ function Sent({ data }: { data: ManageEmailsAnswer }) {
           <Th align="right">Reached</Th>
           <Th align="right">Failed</Th>
           <Th align="right">Unsubscribed</Th>
+          <Th align="right">
+            <span className="sr-only">Actions</span>
+          </Th>
         </THead>
         <TBody>
           {data.sent.map((email) => (
@@ -405,6 +476,25 @@ function Sent({ data }: { data: ManageEmailsAnswer }) {
               <Td align="right" className="tabular-nums">{formatNumber(email.sent)}</Td>
               <Td align="right" className={cn('tabular-nums', email.failed ? 'text-danger-strong' : 'text-muted-foreground')}>{formatNumber(email.failed)}</Td>
               <Td align="right" className="text-muted-foreground tabular-nums">{formatNumber(email.unsubscribed)}</Td>
+              <Td align="right">
+                {email.kind === 'feature' ? (
+                  again.includes(email.id) ? (
+                    <span className="text-xs whitespace-nowrap text-muted-foreground">Back in the line</span>
+                  ) : (
+                    <Tip content={`Put it back at the end of the line. Nobody gets it twice within ${REPEAT_GAP_DAYS / 7} weeks.`}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={action.isPending}
+                        onClick={() => action.mutate({ id: email.id, action: 'again' }, { onSuccess: () => setAgain((now) => [...now, email.id]) })}
+                      >
+                        <Repeat2 aria-hidden />
+                        Send again
+                      </Button>
+                    </Tip>
+                  )
+                ) : null}
+              </Td>
             </Tr>
           ))}
         </TBody>

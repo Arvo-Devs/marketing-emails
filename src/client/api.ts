@@ -88,10 +88,11 @@ export function useSaveEmail() {
 export function useEmailAction() {
   const { basePath } = usePaths();
   const refresh = useRefreshAll();
-  return useMutation<void, MarketingError, { id: string; action: 'up' | 'down' | 'remove' | 'stop' }>({
+  return useMutation<unknown, MarketingError, { id: string; action: 'up' | 'down' | 'remove' | 'stop' | 'again' }>({
     mutationFn: ({ id, action }) => {
       if (action === 'remove') return send(`${basePath}/manage/emails/${id}`, undefined, 'DELETE');
       if (action === 'stop') return send(`${basePath}/manage/emails/${id}/stop`, {});
+      if (action === 'again') return send(`${basePath}/manage/emails/${id}/again`, {});
       return send(`${basePath}/manage/emails/${id}/move`, { direction: action });
     },
     onSettled: () => refresh(),

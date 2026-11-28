@@ -10,19 +10,25 @@
 // 4. Sends it to everyone the app lists who has not unsubscribed, once each:
 //    the delivery row is written before the email goes, so a crash or a
 //    second server can never send anyone the same email twice. A row left
-//    unconfirmed for 15 minutes is marked failed, never sent again.
+//    unconfirmed for 15 minutes is marked failed, never sent again. A
+//    written email reaches only its customer groups and app groups; nobody
+//    gets one in their first 10 days, and nobody gets the same email (or a
+//    copy of it) twice within 12 weeks.
+// 4b. With Repeat on, a written email that has gone out goes back to the end
+//    of the line as a copy, once, by whichever server finished it.
 // 5. Five failures in a row means the email service is refusing everything
 //    (a bad key, a domain not verified): those five are given back, the page
 //    says why, and it tries again in 10 minutes. Nobody is skipped for it.
 import { randomBytes } from 'node:crypto';
 import type { ConfigCore, MarketingSql, OutgoingEmail } from '../config';
-import { emailBrand, isFor } from '../config';
-import type { EmailInput, PostView } from '../shared/api';
+import { emailBrand, isFor, isForPerson } from '../config';
+import type { EmailInput, MarketingSettings, PostView } from '../shared/api';
 import { campaignName, renderEmail, type EmailContent } from '../shared/email';
+import { groupOf, isNewAccount, REPEAT_GAP_DAYS } from '../shared/groups';
 import { TESTS_PER_HOUR } from '../shared/limits';
 import { dueSlot } from '../shared/schedule';
 import { oneLine } from './http';
-import { readSettings, scheduleOf, syncRoundup, waitingPosts, type EmailRow } from './marketing';
+import { queueCopy, readSettings, scheduleOf, syncRoundup, waitingPosts, type EmailRow } from './marketing';
 import { roundupPost, roundupPostRows, waitingPostRows } from './roundup';
 
 export type SendDueResult = Readonly<{
@@ -111,7 +117,7 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
     `;
   }
 
-  async function deliver(sql: MarketingSql, email: EmailRow, budgetMs: number): Promise<SendDueResult> {
+  async function deliver(sql: MarketingSql, email: EmailRow, settings: MarketingSettings, budgetMs: number): Promise<SendDueResult> {
     const startedAt = Date.now();
     let recipients: Awaited<ReturnType<typeof config.recipients>>;
     try {
@@ -128,6 +134,18 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
     const posts = email.kind === 'roundup' ? await roundupPostRows(sql, email.id) : [];
     const unsubscribed = new Set((await sql<{ user_id: string }[]>`select user_id from marketing_unsubscribes`).map((row) => row.user_id));
     const reached = new Set((await sql<{ user_id: string }[]>`select user_id from marketing_deliveries where email_id = ${email.id}`).map((row) => row.user_id));
+    // The same email, or a copy of it, within 12 weeks: they are skipped this time.
+    const family = email.repeat_of ?? email.id;
+    const recently = new Set(
+      (
+        await sql<{ user_id: string }[]>`
+          select distinct d.user_id from marketing_deliveries d join marketing_emails e on e.id = d.email_id
+          where (e.id = ${family} or e.repeat_of = ${family}) and e.id <> ${email.id}
+            and d.status in ('sending', 'sent') and d.created_at > now() - make_interval(days => ${REPEAT_GAP_DAYS})
+        `
+      ).map((row) => row.user_id),
+    );
+    const now = new Date();
     const brand = emailBrand(config);
     const campaign = campaignName(email, email.slot_at ?? new Date());
     const gap = Math.ceil(1000 / config.perSecond);
@@ -146,6 +164,8 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
       if (addresses.has(key)) continue;
       addresses.add(key);
       if (unsubscribed.has(person.id) || reached.has(person.id)) continue;
+      // Their first 10 days belong to Retention emails.
+      if (isNewAccount(person.signedUpAt, now)) continue;
 
       let content: EmailContent;
       if (email.kind === 'roundup') {
@@ -153,7 +173,8 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
         if (!theirs.length) continue;
         content = { kind: 'roundup', subject: email.subject, preheader: email.preheader, headline: email.headline, body: email.body, posts: theirs };
       } else {
-        if (!isFor(email.audience, person.audiences)) continue;
+        if (!isForPerson(config, { audience: email.audience, groups: email.groups ?? [] }, { audiences: person.audiences, group: groupOf(config.customerGroups, person) })) continue;
+        if (recently.has(person.id)) continue;
         content = { kind: 'feature', subject: email.subject, preheader: email.preheader, html: email.html };
       }
 
@@ -215,10 +236,15 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
 
     const open = await sql<{ n: number }[]>`select count(*)::int as n from marketing_deliveries where email_id = ${email.id} and status = 'sending'`;
     if ((open[0]?.n ?? 0) === 0) {
-      await sql`
+      const finished = await sql`
         update marketing_emails set status = 'sent', finished_at = now(), retry_after = null, last_error = null, updated_at = now()
-        where id = ${email.id} and status = 'sending'
+        where id = ${email.id} and status = 'sending' returning id
       `;
+      // Only the server that finished it puts it back in line, so there is one copy.
+      if (finished.length && settings.repeat && email.kind === 'feature') {
+        const latest = await readSettings(sql, config);
+        if (latest.repeat) await queueCopy(sql, email.id, null);
+      }
     }
     return { state: 'sent', email: email.id, sent, failed };
   }
@@ -266,7 +292,7 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
         email = await claim(sql, slot);
         if (!email) return { state: 'nothing_due', ...none };
       }
-      return await deliver(sql, email, budgetMs);
+      return await deliver(sql, email, settings, budgetMs);
     } catch (error) {
       config.log('[Marketing emails] a send pass failed', error);
       return { state: 'error', ...none };

@@ -8,8 +8,9 @@
 // nothing that needs Node, so a page that imports a type from here stays a
 // browser bundle.
 import type postgres from 'postgres';
-import type { Audience, EmailBrand } from './shared/api';
+import type { Audience, CustomerGroup, CustomerGroupKey, EmailBrand } from './shared/api';
 import { accentColor, brandColor } from './shared/email';
+import { customerGroupsFor, GROUP_WORDS_MAX, groupMatches } from './shared/groups';
 import { isTimeZone } from './shared/schedule';
 
 /**
@@ -34,6 +35,12 @@ export type MarketingRecipient = Readonly<{
   email: string;
   /** The app's groups this person is in (keys from `audiences`). */
   audiences?: readonly string[] | null;
+  /** With `customerGroups`: true once they reached the product's goal, the last step of its Sign-up funnel ("Linked a creator"). */
+  reachedGoal?: boolean | null;
+  /** With `customerGroups` and a free plan or trial: true while they pay now. */
+  paying?: boolean | null;
+  /** When the account was made. Nobody gets a marketing email in their first 10 days: Retention emails writes to them then. */
+  signedUpAt?: Date | string | null;
 }>;
 
 /** One email for the app to send, through whatever it already sends email with. */
@@ -100,6 +107,15 @@ export type MarketingEmailsConfig<User extends MarketingUser = MarketingUser> = 
   sendOutsideProduction?: boolean;
   /** The app's groups of people, when an email may be for some of them only. Use the same keys as What's New. Default: none. */
   audiences?: readonly Audience[];
+  /**
+   * The customer groups every product has (README, "Customer groups"): Not
+   * started, Free only and Paying. Give the goal and what paying means in the
+   * product's own words; `recipients` then says for each person whether they
+   * reached the goal and whether they pay. `paying: null` for a product with
+   * no free plan or trial: the groups are then Not started and Started. Leave
+   * it out until the app gives those answers: every email goes to everyone.
+   */
+  customerGroups?: Readonly<{ goal: string; paying: string | null }> | null;
   /** The time zone emails are scheduled in. Default America/Los_Angeles. */
   timeZone?: string;
   /**
@@ -130,6 +146,8 @@ export type ResolvedConfig<User extends MarketingUser = MarketingUser> = Readonl
   perSecond: number;
   sendOutsideProduction: boolean;
   audiences: readonly Audience[];
+  /** The product's customer groups, in its own words. Empty when the app doesn't give them. */
+  customerGroups: readonly CustomerGroup[];
   timeZone: string;
   whatsNew: Readonly<{ pageUrl: string; imagesPath: string }> | null;
   /** What the setup still lacks, in plain words for the page. Empty when it can send. */
@@ -171,6 +189,19 @@ export function normalizeConfig<User extends MarketingUser>(input: MarketingEmai
     audiences.push({ key: audience.key, label: trimmed(audience.label) });
   }
 
+  let customerGroups: CustomerGroup[] = [];
+  if (input.customerGroups) {
+    const goal = trimmed(input.customerGroups.goal);
+    const paying = input.customerGroups.paying === null ? null : trimmed(input.customerGroups.paying);
+    if (!goal || goal.length > GROUP_WORDS_MAX || (paying !== null && (!paying || paying.length > GROUP_WORDS_MAX))) {
+      log(
+        `[Marketing emails] customerGroups were left out: give the goal in the product's words, and what paying means (or null with no free plan or trial), each at most ${GROUP_WORDS_MAX} characters: ${JSON.stringify(input.customerGroups)}`,
+      );
+    } else {
+      customerGroups = customerGroupsFor({ goal, paying });
+    }
+  }
+
   let timeZone = trimmed(input.timeZone) || 'America/Los_Angeles';
   if (!isTimeZone(timeZone)) {
     log(`[Marketing emails] ${JSON.stringify(timeZone)} is not a time zone this server knows; America/Los_Angeles is used.`);
@@ -201,6 +232,7 @@ export function normalizeConfig<User extends MarketingUser>(input: MarketingEmai
     perSecond: Math.max(0.1, input.perSecond ?? 2),
     sendOutsideProduction: input.sendOutsideProduction === true,
     audiences,
+    customerGroups,
     timeZone,
     whatsNew: input.whatsNew
       ? { pageUrl: whatsNewPage.startsWith('/') || siteOf(whatsNewPage) ? whatsNewPage : `/${whatsNewPage || 'whats-new'}`, imagesPath: (trimmed(input.whatsNew.imagesPath) || '/api/whats-new/images').replace(/\/+$/, '') }
@@ -238,4 +270,19 @@ export function isFor(audience: readonly string[], personAudiences: readonly str
   if (!audience.length) return true;
   const mine = personAudiences ?? [];
   return audience.some((key) => mine.includes(key));
+}
+
+/**
+ * True when a written email is for this person: one of its customer groups
+ * (none is everyone) and one of its app groups (none is everyone). Customer
+ * groups count only while the app gives them, so turning them off never
+ * leaves an email with nobody to go to.
+ */
+export function isForPerson(
+  config: Pick<ResolvedConfig, 'customerGroups'>,
+  email: Readonly<{ audience: readonly string[]; groups: readonly string[] }>,
+  person: Readonly<{ audiences?: readonly string[] | null; group: CustomerGroupKey | null }>,
+): boolean {
+  if (config.customerGroups.length && !groupMatches(email.groups, person.group)) return false;
+  return isFor(email.audience, person.audiences);
 }
