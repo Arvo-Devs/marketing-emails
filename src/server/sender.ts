@@ -16,15 +16,20 @@
 //    copy of it) twice within 12 weeks.
 // 4b. With Repeat on, a written email that has gone out goes back to the end
 //    of the line as a copy, once, by whichever server finished it.
+// 4c. Each link in a sent email goes through the person's own click link
+//    (<basePath>/c/<token>/<link>), which counts the click and goes on to the
+//    address the email pointed at. Each delivery keeps the person's customer
+//    group at the time; 7 days on, the email's "moved on" count is settled.
+//    A waiting email that is turned off is skipped by the schedule.
 // 5. Five failures in a row means the email service is refusing everything
 //    (a bad key, a domain not verified): those five are given back, the page
 //    says why, and it tries again in 10 minutes. Nobody is skipped for it.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { ConfigCore, MarketingSql, OutgoingEmail } from '../config';
 import { emailBrand, isFor, isForPerson } from '../config';
 import type { EmailInput, MarketingSettings, PostView } from '../shared/api';
 import { campaignName, renderEmail, type EmailContent } from '../shared/email';
-import { groupOf, isNewAccount, REPEAT_GAP_DAYS } from '../shared/groups';
+import { groupOf, isNewAccount, MOVED_ON_DAYS, movedOn, REPEAT_GAP_DAYS } from '../shared/groups';
 import { TESTS_PER_HOUR } from '../shared/limits';
 import { dueSlot } from '../shared/schedule';
 import { oneLine } from './http';
@@ -46,6 +51,16 @@ const RETRY_MINUTES = 10;
 const FAILURES_IN_A_ROW = 5;
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SETTLE_EVERY_MS = 60 * 60 * 1000;
+/** The lock that lets one server at a time claim a slot (any number, the same on every server). */
+const CLAIM_LOCK = 7_160_311_402;
+/** Longer addresses go out as they are, without a click link. */
+const LINK_MAX = 4000;
+
+/** A link's short id in an email: the same on every server, so a click link always finds its address. */
+export function linkId(emailId: string, url: string): string {
+  return createHash('sha256').update(`${emailId}\n${url}`).digest('hex').slice(0, 16);
+}
 
 export type Sleeper = (ms: number) => Promise<void>;
 
@@ -65,6 +80,7 @@ function failedResult(result: unknown): unknown {
 export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
   let running = false;
   let saidNotProduction = false;
+  let lastSettle = 0;
   const tests = new Map<string, number[]>();
 
   function unsubscribeUrl(token: string): string {
@@ -82,8 +98,13 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
   async function claim(sql: MarketingSql, slot: Date): Promise<EmailRow | null> {
     try {
       return await sql.begin(async (tx) => {
+        // One server claims at a time, so a second one can never take the next email for the same slot.
+        await tx`select pg_advisory_xact_lock(${CLAIM_LOCK})`;
+        const taken = await tx`select 1 from marketing_emails where slot_at = ${slot}`;
+        if (taken.length) return null;
         for (;;) {
-          const rows = await tx<EmailRow[]>`select * from marketing_emails where status = 'queued' order by position, created_at limit 1 for update skip locked`;
+          // The first email in line that is on: one turned off keeps its place and waits.
+          const rows = await tx<EmailRow[]>`select * from marketing_emails where status = 'queued' and not paused order by position, created_at limit 1 for update`;
           const row = rows[0];
           if (!row) return null;
           if (row.kind === 'roundup') {
@@ -146,6 +167,8 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
       ).map((row) => row.user_id),
     );
     const now = new Date();
+    // The addresses this email's links go to, by their short id: saved before any click link to them goes out.
+    const savedLinks = new Set((await sql<{ link_id: string }[]>`select link_id from marketing_links where email_id = ${email.id}`).map((row) => row.link_id));
     const brand = emailBrand(config);
     const campaign = campaignName(email, email.slot_at ?? new Date());
     const gap = Math.ceil(1000 / config.perSecond);
@@ -167,13 +190,14 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
       // Their first 10 days belong to Retention emails.
       if (isNewAccount(person.signedUpAt, now)) continue;
 
+      const group = groupOf(config.customerGroups, person);
       let content: EmailContent;
       if (email.kind === 'roundup') {
         const theirs = posts.filter((post) => isFor(post.audience, person.audiences)).map((post) => roundupPost(config, post, true));
         if (!theirs.length) continue;
         content = { kind: 'roundup', subject: email.subject, preheader: email.preheader, headline: email.headline, body: email.body, posts: theirs };
       } else {
-        if (!isForPerson(config, { audience: email.audience, groups: email.groups ?? [] }, { audiences: person.audiences, group: groupOf(config.customerGroups, person) })) continue;
+        if (!isForPerson(config, { audience: email.audience, groups: email.groups ?? [] }, { audiences: person.audiences, group })) continue;
         if (recently.has(person.id)) continue;
         content = { kind: 'feature', subject: email.subject, preheader: email.preheader, html: email.html };
       }
@@ -186,14 +210,25 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
 
       const token = randomBytes(24).toString('base64url');
       const mine = await sql`
-        insert into marketing_deliveries (email_id, user_id, token) values (${email.id}, ${person.id}, ${token})
+        insert into marketing_deliveries (email_id, user_id, token, group_at_send) values (${email.id}, ${person.id}, ${token}, ${group})
         on conflict do nothing returning user_id
       `;
       // Another server is sending this one.
       if (!mine.length) continue;
 
       const url = unsubscribeUrl(token);
-      const rendered = renderEmail(content, brand, { unsubscribeUrl: url, campaign });
+      const newLinks = new Map<string, string>();
+      const track = (target: string) => {
+        if (target.length > LINK_MAX) return target;
+        const id = linkId(email.id, target);
+        if (!savedLinks.has(id)) newLinks.set(id, target);
+        return `${config.siteUrl}${config.basePath}/c/${encodeURIComponent(token)}/${id}`;
+      };
+      const rendered = renderEmail(content, brand, { unsubscribeUrl: url, campaign, track });
+      for (const [id, target] of newLinks) {
+        await sql`insert into marketing_links (email_id, link_id, url) values (${email.id}, ${id}, ${target}) on conflict do nothing`;
+        savedLinks.add(id);
+      }
       const outgoing: OutgoingEmail = {
         to,
         from: config.from,
@@ -250,6 +285,36 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
   }
 
   /**
+   * For each email that went out 7 or more days ago (and not more than 60),
+   * with customer groups on: of the people it went to while Not started or
+   * Free only, how many are further along now. Counted once and kept, so
+   * emails compare fairly however old they get. Reads the app's list only
+   * when an email is due.
+   */
+  async function settleMovedOn(sql: MarketingSql) {
+    if (!config.customerGroups.length) return;
+    const due = await sql<{ id: string }[]>`
+      select id from marketing_emails
+      where status in ('sent', 'stopped') and moved_counted_at is null
+        and finished_at <= now() - make_interval(days => ${MOVED_ON_DAYS}) and finished_at > now() - interval '60 days'
+      order by finished_at limit 20
+    `;
+    if (!due.length) return;
+    const list = await config.recipients();
+    if (!Array.isArray(list)) return;
+    const groupNow = new Map<string, ReturnType<typeof groupOf>>();
+    for (const person of list) if (person?.id) groupNow.set(person.id, groupOf(config.customerGroups, person));
+    for (const { id } of due) {
+      const rows = await sql<{ user_id: string; group_at_send: string }[]>`
+        select user_id, group_at_send from marketing_deliveries
+        where email_id = ${id} and status = 'sent' and group_at_send in ('not-started', 'free')
+      `;
+      const n = rows.filter((row) => movedOn(row.group_at_send, groupNow.get(row.user_id) ?? null)).length;
+      await sql`update marketing_emails set moved_on = ${n}, moved_of = ${rows.length}, moved_counted_at = now() where id = ${id} and moved_counted_at is null`;
+    }
+  }
+
+  /**
    * One pass: sends whatever is due now, for at most budgetMs (default
    * PASS_BUDGET_MS); an email part way out carries on in the next pass.
    * Never throws.
@@ -272,6 +337,15 @@ export function createSender(config: ConfigCore, sleep: Sleeper = realSleep) {
       const sql = await config.db();
       if (!sql) return { state: 'not_set_up', ...none };
       const settings = await readSettings(sql, config);
+      // Once an hour on each server: settle the moved-on counts of emails a week old.
+      if (Date.now() - lastSettle > SETTLE_EVERY_MS) {
+        lastSettle = Date.now();
+        try {
+          await settleMovedOn(sql);
+        } catch (error) {
+          config.log('[Marketing emails] the moved-on counts were not settled this time', error);
+        }
+      }
       if (!settings.sending) return { state: 'off', ...none };
       await syncRoundup(sql, config, settings);
       await failStale(sql);

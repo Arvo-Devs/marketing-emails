@@ -66,7 +66,7 @@ describe.skipIf(!ROOT_URL)('Marketing emails (pg)', () => {
   });
 
   beforeEach(async () => {
-    await sql`truncate whats_new_posts, marketing_images, marketing_roundup_posts, marketing_emails, marketing_deliveries, marketing_unsubscribes, marketing_settings`;
+    await sql`truncate whats_new_posts, marketing_images, marketing_roundup_posts, marketing_links, marketing_emails, marketing_deliveries, marketing_unsubscribes, marketing_settings`;
     out = outbox();
     people = [
       { id: 'usr_agency', email: 'agency@example.test', audiences: ['agency'] },
@@ -141,8 +141,11 @@ describe.skipIf(!ROOT_URL)('Marketing emails (pg)', () => {
     expect(email.subject).toBe('Pasted');
     expect(email.html).not.toContain('<script');
     expect(email.html).toContain('The grey line');
-    expect(email.html).toContain('href="https://app.example.com/settings?utm_source=email&amp;utm_medium=email&amp;utm_campaign=pasted"');
-    expect(email.html).toContain('href="https://partner.example/y"');
+    // In the HTML each link is the person's own click link; it leads to the tagged address (the site's own) or the address as it was.
+    expect(email.html).toContain('href="https://app.example.com/api/marketing-emails/c/');
+    expect(email.html).not.toContain('href="https://partner.example/y"');
+    const links = (await sql<{ url: string }[]>`select url from marketing_links order by url`).map((r) => r.url);
+    expect(links).toEqual(['https://app.example.com/settings?utm_source=email&utm_medium=email&utm_campaign=pasted', 'https://partner.example/y']);
     expect(email.html).toContain("You're getting this because you have an account with Example App.");
     expect(email.html).toContain('1 Example Way, Testville');
     expect(email.html.indexOf('Unsubscribe')).toBeLessThan(email.html.indexOf('</body>'));
@@ -160,8 +163,10 @@ describe.skipIf(!ROOT_URL)('Marketing emails (pg)', () => {
     expect(email.html).toContain('With a picture');
     expect(email.html).toContain('One line about it.');
     expect(email.html).toContain(`src="https://app.example.com/api/whats-new/images/${imageId}"`);
-    expect(email.html).toContain(`dashboard/whats-new?utm_source=email&amp;utm_medium=email&amp;utm_campaign=whats-new-`);
-    expect(email.html).toContain(`#post-${postId}`);
+    const links = (await sql<{ url: string }[]>`select url from marketing_links`).map((r) => r.url);
+    expect(links.some((url) => url.includes('dashboard/whats-new?utm_source=email&utm_medium=email&utm_campaign=whats-new-') && url.endsWith(`#post-${postId}`))).toBe(true);
+    // The plain text part keeps the real address.
+    expect(email.text).toContain(`#post-${postId}`);
     // The post's own page never goes in the email.
     expect(email.html).not.toContain('<h1>With a picture</h1>');
   });
@@ -275,6 +280,20 @@ describe.skipIf(!ROOT_URL)('Marketing emails (pg)', () => {
     await app.sendDue();
     expect(out.sent.every((e) => e.subject === 'Only once')).toBe(true);
     expect((await sql`select 1 from marketing_emails where status <> 'queued'`).length).toBe(1);
+  });
+
+  test('four servers at once, fifteen times: the first email in line always takes the slot', async () => {
+    people = many(5);
+    const servers = [app, make(), make(), make()];
+    for (let round = 0; round < 15; round += 1) {
+      await sql`truncate marketing_roundup_posts, marketing_links, marketing_emails, marketing_deliveries, marketing_unsubscribes`;
+      const first = await newEmail(`First ${round}`);
+      await newEmail(`Second ${round}`);
+      await slotDue(sql, 100 + round);
+      await Promise.all(servers.map((server) => server.sendDue()));
+      const taken = await sql<{ id: string }[]>`select id from marketing_emails where status <> 'queued'`;
+      expect(taken.map((row) => row.id)).toEqual([first]);
+    }
   });
 
   test('two servers sending the same email at the same moment: nobody gets it twice', async () => {
@@ -758,6 +777,98 @@ describe.skipIf(!ROOT_URL)('Marketing emails (pg)', () => {
     await slotDue(sql, 10);
     await app.sendDue();
     expect(out.sent.slice(3).map((e) => e.to)).toEqual(['a@example.test', 'b@example.test', 'c@example.test']);
+  });
+
+  test('a test goes to any address typed, or to the person asking; a bad address is refused', async () => {
+    const input = { kind: 'feature', subject: 'Try it', html: emailHtml('Try it') };
+    const typed = await post('/api/marketing-emails/manage/test', { ...input, to: 'teammate@example.test' });
+    expect(typed.status).toBe(200);
+    expect(await typed.json()).toEqual({ to: 'teammate@example.test' });
+    expect(out.sent.map((e) => [e.to, e.subject])).toEqual([['teammate@example.test', '[Test] Try it']]);
+    // A test is not tracked: its links are the real ones.
+    expect(out.sent[0]?.html).not.toContain('/api/marketing-emails/c/');
+    const own = await post('/api/marketing-emails/manage/test', { ...input, to: '' });
+    expect(await own.json()).toEqual({ to: 'admin@example.com' });
+    const bad = await post('/api/marketing-emails/manage/test', { ...input, to: 'not an address' });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: { param: string } }).error.param).toBe('to');
+  });
+
+  test('a waiting email turned off keeps its place and the schedule skips it until it is on', async () => {
+    const first = await newEmail('Off for now');
+    const second = await newEmail('Goes first');
+    expect((await post(`/api/marketing-emails/manage/emails/${first}/active`, { on: false })).status).toBe(204);
+    let answer = await page();
+    expect(answer.queue.map((e) => [e.subject, e.active, Boolean(e.slotAt)])).toEqual([
+      ['Off for now', false, false],
+      ['Goes first', true, true],
+    ]);
+    await slotDue(sql, 30);
+    expect((await app.sendDue()).email).toBe(second);
+    await slotDue(sql, 20);
+    expect((await app.sendDue()).state).toBe('nothing_due');
+    expect(await statusOf(first)).toBe('queued');
+
+    expect((await post(`/api/marketing-emails/manage/emails/${first}/active`, { on: true })).status).toBe(204);
+    answer = await page();
+    expect(answer.queue[0]?.active).toBe(true);
+    await slotDue(sql, 10);
+    expect((await app.sendDue()).email).toBe(first);
+    expect((await post(`/api/marketing-emails/manage/emails/${first}/active`, { on: false })).status).toBe(404);
+    expect((await post(`/api/marketing-emails/manage/emails/${first}/active`, { on: 'no' })).status).toBe(400);
+  });
+
+  test('a click on a link in a sent email is counted once per person and goes on to where the email pointed', async () => {
+    await newEmail('Clickable');
+    await slotDue(sql, 2);
+    await app.sendDue();
+    const email = out.sent.find((e) => e.to === 'agency@example.test')!;
+    const href = /href="(https:\/\/app\.example\.com\/api\/marketing-emails\/c\/[^"]+)"/.exec(email.html)?.[1] ?? '';
+    expect(href).not.toBe('');
+    const open = (url: string) => app.routeHandlers.GET(request(new URL(url.replace(/&amp;/g, '&')).pathname));
+    const first = await open(href);
+    expect(first.status).toBe(302);
+    expect(first.headers.get('location')).toBe('https://app.example.com/x?utm_source=email&utm_medium=email&utm_campaign=clickable');
+    expect(first.headers.get('referrer-policy')).toBe('no-referrer');
+    await open(href);
+    const counted = await sql<{ user_id: string; clicks: number; clicked: boolean }[]>`select user_id, clicks, clicked_at is not null as clicked from marketing_deliveries where clicks > 0`;
+    expect([...counted]).toEqual([{ user_id: 'usr_agency', clicks: 2, clicked: true }]);
+    expect((await page()).sent[0]).toMatchObject({ sent: 3, clicked: 1 });
+
+    // A made-up token or link leads to the site and counts nothing.
+    const made = await open(href.replace(/\/c\/[^/]+\//, '/c/made-up-token-123/'));
+    expect(made.headers.get('location')).toBe('https://app.example.com');
+    const wrongLink = await open(href.replace(/\/[0-9a-f]{16}$/, '/0000000000000000'));
+    expect(wrongLink.headers.get('location')).toBe('https://app.example.com');
+    expect((await sql<{ n: number }[]>`select sum(clicks)::int as n from marketing_deliveries`)[0]?.n).toBe(2);
+    // The plain text part has the real address.
+    expect(email.text).toContain('Go (https://app.example.com/x?utm_source=email');
+  });
+
+  test('moved on: of the people an email reached while Not started or Free only, how many are further along; settled at 7 days', async () => {
+    people = groupedPeople();
+    app = withGroups();
+    const id = await newEmail('For everyone');
+    await slotDue(sql, 2);
+    await app.sendDue();
+    expect((await page()).sent[0]?.movedOn).toEqual({ n: 0, of: 2, settled: false });
+
+    // The new one links a creator, the free one starts paying.
+    people = people.map((p) => (p.id === 'usr_new' ? { ...p, reachedGoal: true } : p.id === 'usr_free' ? { ...p, paying: true } : p));
+    app = withGroups();
+    expect((await page()).sent[0]?.movedOn).toEqual({ n: 2, of: 2, settled: false });
+
+    // A week on, the count settles and stays, whatever happens after.
+    await sql`update marketing_emails set finished_at = now() - interval '8 days' where id = ${id}`;
+    app = withGroups();
+    await app.sendDue();
+    people = groupedPeople();
+    app = withGroups();
+    expect((await page()).sent[0]?.movedOn).toEqual({ n: 2, of: 2, settled: true });
+
+    // Without customer groups there is nothing to count.
+    app = make();
+    expect((await page()).sent[0]?.movedOn).toBeNull();
   });
 
   test('Send again puts a written email that went out back in the line; not a waiting one, not a roundup', async () => {

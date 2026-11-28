@@ -31,7 +31,10 @@ It gives an app five things:
   template. The roundup and the Ideas examples use the same layout, in the
   brand's `color` and `accent`. **The unsubscribe link, the postal address and the inbox's own
   one-click Unsubscribe are added to every email**, so the pasted HTML never
-  carries them. **Send me a test**, **Sent** with what each email reached,
+  carries them. **Send a test** to any address, a switch to turn any waiting
+  email off without losing its place, **Sent** with what each email led to
+  (reached, clicked, and how many moved on to the next customer group),
+  **Pictures** (the bank of pictures emails use, with their links to copy)
   and **Ideas**: the rules of a good marketing email and examples to start
   from, for a made-up product.
 - **The roundup**, with [@arvo/whats-new](https://github.com/Arvo-Devs/whats-new)
@@ -63,8 +66,8 @@ transpilePackages: ["@arvo/marketing-emails"],
 ```
 
 Copy every file in `migrations/` (`0001_marketing_emails.sql`,
-`0002_customer_groups_and_repeat.sql`) into the app's migrations, unchanged,
-in order. Updating means reading `git diff <old-sha>..<new-sha>` here,
+`0002_customer_groups_and_repeat.sql`, `0003_on_off_and_results.sql`) into
+the app's migrations, unchanged, in order. Updating means reading `git diff <old-sha>..<new-sha>` here,
 moving the SHA, installing, committing the lockfile, and copying any new
 migration.
 
@@ -110,7 +113,7 @@ export const marketingEmails = createMarketingEmails({
     if (!session) return null;
     return {
       id: session.user.id,
-      email: session.user.email, // where "Send me a test" goes
+      email: session.user.email, // where "Send a test" goes to start with
       viewedAs: Boolean(session.session.impersonatedBy), // staff looking as a customer can't change their choice
     };
   },
@@ -222,10 +225,11 @@ export const dynamic = 'force-dynamic';
 export const { GET, POST, DELETE } = marketingEmails.routeHandlers;
 ```
 
-**Two of its addresses are public**, because emails link to them:
-`/api/marketing-emails/images/<id>` and `/api/marketing-emails/unsubscribe`.
-If the app's middleware sends signed-out requests to a sign-in page, let
-these two through.
+**Three of its addresses are public**, because emails link to them:
+`/api/marketing-emails/images/<id>`, `/api/marketing-emails/unsubscribe` and
+the click links, `/api/marketing-emails/c/<token>/<link>`. If the app's
+middleware sends signed-out requests to a sign-in page, let these three
+through.
 
 ## 3. Pages
 
@@ -264,8 +268,8 @@ await boss.work('marketing-emails', async () => {
 - **Nothing goes out unless the worker runs in production** (`NODE_ENV`), so
   a laptop with a copy of the database never emails real people. A test
   setup whose email service goes to a test inbox sets
-  `sendOutsideProduction: true`. "Send me a test" works anywhere: it only
-  reaches the person sending it.
+  `sendOutsideProduction: true`. "Send a test" works anywhere: it only
+  reaches the one address typed.
 
 An app with no worker runs the passes inside its web server instead, from
 `instrumentation.ts` with `marketingEmails.startSending()`.
@@ -306,7 +310,8 @@ switch for both: `<MarketingEmailsSetting description="..." />`.
   with the page turns it on, and the page says which email goes first, when,
   and to how many people before it does.
 - The schedule names its dates ("slots"). Each slot takes the first email in
-  line, one email per slot, ever. A slot missed while the server was down can
+  line that is on, one email per slot, ever. Servers claim a slot one at a
+  time, so with several running it is still always the first one. A slot missed while the server was down can
   still go out up to 6 hours late; later than that, it waits for the next.
 - Everyone `recipients` lists gets each email once: not anyone who
   unsubscribed, not a bad address, not the same address twice. The record of
@@ -351,8 +356,31 @@ switch for both: `<MarketingEmailsSetting description="..." />`.
 - Email apps throw away drawings made of HTML and CSS, so pictures are real
   images, added under **Pictures** and used by their link. They are kept in
   the app's database and served to anyone, so never anything private.
-- **Send me a test** sends what is in the editor to the person editing,
-  marked as a test, at most 10 an hour.
+- **Send a test** sends what is in the editor to the address typed beside
+  it (the person editing, to start with), marked as a test, at most 10 an
+  hour per person. A test's links are the real ones, never counted.
+- A waiting written email can be turned **off**: it keeps its place in the
+  line, gets no date, and the schedule skips it until it's on again. Turning
+  off a Repeat copy takes that email out of the rotation without losing it.
+
+**What each email led to** (the **Sent** tab)
+
+- **Clicked**: people who clicked a link in it, at least once. Every web
+  link in a sent email goes through the person's own click link
+  (`c/<token>/<link>`), which counts the click and goes on to the address the
+  email pointed at; the link's address is kept by a short id, so a click link
+  can only ever lead where the email did. The plain text part keeps the real
+  addresses. Some work email filters open links on their own, so read it as
+  a little high. Opens are not counted: Apple Mail opens every email by
+  itself, so they mean little.
+- **Moved on** (with customer groups): of the people it went to while Not
+  started or Free only, how many are further along now. Each delivery keeps
+  the person's group at the time. It settles 7 days after the email went out
+  (the worker counts it once, from the app's list), so emails compare fairly;
+  before that the page shows it "so far".
+- These are counted here because Traffic leaves out signed-in visitors, and
+  nearly everyone a marketing email reaches has an account. The site's own
+  links still carry `utm_source=email` for the few who arrive signed out.
 
 **The roundup** (with @arvo/whats-new)
 
@@ -384,4 +412,5 @@ switch for both: `<MarketingEmailsSetting description="..." />`.
 also runs everything against a real database, with a copy of What's New's
 posts table for the roundup: the line, the sender with two servers at once,
 crashes, refusals, stopping and unsubscribing, the customer groups, the
-10-day wait, Repeat and the 12-week rule. CI runs both.
+10-day wait, Repeat and the 12-week rule, turning an email off, click links
+and the moved-on count. CI runs both.

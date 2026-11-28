@@ -176,6 +176,28 @@ describe('examples and prompts', () => {
     expect(email).not.toMatch(/[\u2013\u2014]/);
   });
 
+  test('a real send turns each web link into a click link; mail and page links stay, and the text part keeps the real addresses', () => {
+    const brand = { name: 'Northwind', logoUrl: null, color: '#0f766e', siteUrl: 'https://northwind.example', postalAddress: '1 Way', pageUrl: 'https://northwind.example/new' };
+    const html = '<html><body><a href="/pricing">Pricing</a> <a href="mailto:hi@northwind.example">Mail us</a> <a href="#top">Top</a></body></html>';
+    const seen: string[] = [];
+    const out = renderEmail({ kind: 'feature', subject: 'Prices', preheader: '', html }, brand, {
+      unsubscribeUrl: 'https://northwind.example/u',
+      campaign: 'prices',
+      track: (url) => {
+        seen.push(url);
+        return `https://northwind.example/c/tok/${seen.length}`;
+      },
+    });
+    expect(seen).toEqual(['https://northwind.example/pricing?utm_source=email&utm_medium=email&utm_campaign=prices']);
+    expect(out.html).toContain('href="https://northwind.example/c/tok/1"');
+    expect(out.html).toContain('href="mailto:hi@northwind.example"');
+    expect(out.html).toContain('href="#top"');
+    // The unsubscribe link is never a click link.
+    expect(out.html).toContain('href="https://northwind.example/u"');
+    expect(out.text).toContain('Pricing (https://northwind.example/pricing?utm_source=email');
+    expect(out.text).not.toContain('/c/tok/');
+  });
+
   test('campaign names', () => {
     expect(campaignName({ kind: 'feature', subject: 'Stop typing the same answer twice!' }, new Date())).toBe('stop-typing-the-same-answer-twice');
     expect(campaignName({ kind: 'roundup', subject: '' }, new Date('2026-11-24T18:00:00Z'))).toBe('whats-new-2026-11-24');

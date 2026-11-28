@@ -3,9 +3,10 @@
 // Admin › Marketing emails: what goes out and when. At the top, whether
 // sending is on, the next email and how many people it reaches, the schedule,
 // and New email. Then the email going out now (with Stop), and three tabs:
-// Coming up (the line, each email on its slot, who it is for, and how often
-// Repeat brings it back), Sent (what each reached, and Send again) and Ideas
-// (how to write a good one, with examples).
+// Coming up (the line, each email on its slot, who it is for, on or off, and
+// how often Repeat brings it back), Sent (what each reached, who clicked, who
+// moved on, and Send again), Pictures (the pictures bank) and Ideas (how to
+// write a good one, with examples).
 import { ArrowDown, ArrowUp, CalendarClock, Mail, Pencil, Plus, Repeat2, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { CustomerGroupKey, ManageEmailsAnswer, QueuedEmail } from '../shared/api';
@@ -41,6 +42,7 @@ import { MarketingEmailsProvider } from './context';
 import { draftOf, EmailEditor, EMPTY_DRAFT, type EmailDraft } from './email-editor';
 import { EmailFrame } from './email-preview';
 import { Ideas } from './ideas';
+import { PicturesTab } from './pictures';
 import { ScheduleDialog, zoneName } from './schedule-dialog';
 
 export type MarketingEmailsManagerProps = Readonly<{ basePath?: string | undefined }>;
@@ -67,6 +69,12 @@ function whoText(email: Pick<QueuedEmail, 'kind' | 'groups' | 'audience'>, data:
   const own = email.audience.map((key) => data.audiences.find((a) => a.key === key)?.label ?? key);
   const parts = [groups.join(', '), own.join(', ')].filter(Boolean);
   return parts.length ? parts.join(' · ') : 'Everyone';
+}
+
+function percent(part: number, whole: number): string {
+  if (!whole) return '';
+  const value = (part / whole) * 100;
+  return `${value > 0 && value < 1 ? '<1' : Math.round(value)}%`;
 }
 
 function peopleText(n: number): string {
@@ -113,7 +121,8 @@ function Marketing() {
   const data = query.data;
   const ready = data.missing.length === 0;
   const tz = data.settings.timeZone;
-  const next = data.queue[0] ?? null;
+  // The next email that goes out: the first in line that is on.
+  const next = data.queue.find((email) => email.active) ?? null;
   const people = data.audience.count;
   const nextPeople = next?.reach ?? people;
 
@@ -196,12 +205,14 @@ function Marketing() {
         <TabList>
           <Tab value="coming">Coming up {data.queue.length ? `(${data.queue.length})` : ''}</Tab>
           <Tab value="sent">Sent {data.sent.length ? `(${data.sent.length})` : ''}</Tab>
+          <Tab value="pictures">Pictures</Tab>
           <Tab value="ideas">Ideas</Tab>
         </TabList>
       </Tabs.Root>
 
       {tab === 'coming' ? <ComingUp data={data} onEdit={(email) => setEditing({ id: email.id, draft: draftOf(email) })} onNew={() => setEditing({ id: null, draft: EMPTY_DRAFT })} /> : null}
       {tab === 'sent' ? <Sent data={data} /> : null}
+      {tab === 'pictures' ? <PicturesTab /> : null}
       {tab === 'ideas' ? <Ideas brand={data.brand} whatsNew={data.whatsNew} onUse={(draft) => setEditing({ id: null, draft })} /> : null}
 
       {editing ? (
@@ -310,14 +321,17 @@ function ComingUp({ data, onEdit, onNew }: { data: ManageEmailsAnswer; onEdit: (
     );
   }
   const showWho = data.audiences.length > 0 || data.customerGroups.length > 0;
-  const back = data.settings.repeat ? comesBackWeeks(data.settings.cadence, data.queue.length) : null;
+  // Only emails that are on go round the line.
+  const on = data.queue.filter((e) => e.active);
+  const back = data.settings.repeat ? comesBackWeeks(data.settings.cadence, on.length) : null;
   const gapWeeks = REPEAT_GAP_DAYS / 7;
   const perGroup = data.customerGroups.length
     ? [
-        ...data.customerGroups.map((group) => ({ label: group.label, n: data.queue.filter((e) => e.kind === 'feature' && e.groups.includes(group.key)).length })),
-        { label: 'everyone', n: data.queue.filter((e) => e.kind === 'roundup' || !e.groups.length).length },
+        ...data.customerGroups.map((group) => ({ label: group.label, n: on.filter((e) => e.kind === 'feature' && e.groups.includes(group.key)).length })),
+        { label: 'everyone', n: on.filter((e) => e.kind === 'roundup' || !e.groups.length).length },
       ]
     : [];
+  const offCount = data.queue.length - on.length;
   return (
     <>
       {action.error ? <InlineError error={action.error} /> : null}
@@ -337,10 +351,19 @@ function ComingUp({ data, onEdit, onNew }: { data: ManageEmailsAnswer; onEdit: (
         </THead>
         <TBody>
           {data.queue.map((email, i) => (
-            <Tr key={email.id}>
+            <Tr key={email.id} className={email.active ? undefined : 'bg-muted/40'}>
               <Td className="text-[13px] whitespace-nowrap">
-                {email.slotAt ? <span className={data.settings.sending ? 'text-foreground' : 'text-muted-foreground'}>{formatSlot(email.slotAt, tz)}</span> : <span className="text-muted-foreground">Later</span>}
-                {!data.settings.sending ? <p className="text-xs text-muted-foreground/80">If sending is on</p> : null}
+                {!email.active ? (
+                  <>
+                    <span className="font-medium text-muted-foreground">Off</span>
+                    <p className="text-xs text-muted-foreground/80">Skipped until it&apos;s on</p>
+                  </>
+                ) : (
+                  <>
+                    {email.slotAt ? <span className={data.settings.sending ? 'text-foreground' : 'text-muted-foreground'}>{formatSlot(email.slotAt, tz)}</span> : <span className="text-muted-foreground">Later</span>}
+                    {!data.settings.sending ? <p className="text-xs text-muted-foreground/80">If sending is on</p> : null}
+                  </>
+                )}
               </Td>
               <Td>
                 <button type="button" onClick={() => onEdit(email)} className="flex min-w-0 cursor-pointer flex-col items-start gap-1 text-left outline-none focus-visible:underline">
@@ -369,6 +392,13 @@ function ComingUp({ data, onEdit, onNew }: { data: ManageEmailsAnswer; onEdit: (
               ) : null}
               <Td align="right">
                 <div className="flex items-center justify-end gap-0.5">
+                  {email.kind === 'feature' ? (
+                    <Tip content={email.active ? 'On: it goes out in its turn. Turn it off to skip it and keep its place.' : 'Off: the schedule skips it. Turn it on to send it in its turn.'}>
+                      <span className="mr-2 inline-flex">
+                        <Switch label={email.active ? 'Turn this email off' : 'Turn this email on'} checked={email.active} disabled={action.isPending} onCheckedChange={(next) => action.mutate({ id: email.id, action: next ? 'on' : 'off' })} />
+                      </span>
+                    </Tip>
+                  ) : null}
                   <Tip content="Send it sooner">
                     <Button size="icon-sm" variant="ghost" aria-label="Move up" disabled={i === 0 || action.isPending} onClick={() => action.mutate({ id: email.id, action: 'up' })}>
                       <ArrowUp aria-hidden />
@@ -404,7 +434,7 @@ function ComingUp({ data, onEdit, onNew }: { data: ManageEmailsAnswer; onEdit: (
         </TBody>
       </Table>
       <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-        <p>One email goes out each time, the first in the line. Use the arrows to change the order.</p>
+        <p>One email goes out each time, the first in the line that is on. Use the arrows to change the order, and the switch to skip one without losing it.{offCount ? ` ${offCount} ${offCount === 1 ? 'is' : 'are'} off.` : ''}</p>
         {perGroup.length ? <p>In line: {perGroup.map((g) => `${g.n} for ${g.label}`).join(' · ')}. Take turns between the groups so each hears from you every few weeks.</p> : null}
         {back !== null ? (
           back >= gapWeeks ? (
@@ -439,6 +469,7 @@ function Sent({ data }: { data: ManageEmailsAnswer }) {
   const [again, setAgain] = useState<readonly string[]>([]);
   const view = useSentEmail(viewing);
   const action = useEmailAction();
+  const grouped = data.customerGroups.length > 0;
   if (!data.sent.length) {
     return (
       <EmptyState icon={Mail} title="Nothing has gone out yet">
@@ -454,8 +485,10 @@ function Sent({ data }: { data: ManageEmailsAnswer }) {
           <Th>Went out</Th>
           <Th>Email</Th>
           <Th align="right">Reached</Th>
-          <Th align="right">Failed</Th>
+          <Th align="right">Clicked</Th>
+          {grouped ? <Th align="right">Moved on</Th> : null}
           <Th align="right">Unsubscribed</Th>
+          <Th align="right">Failed</Th>
           <Th align="right">
             <span className="sr-only">Actions</span>
           </Th>
@@ -474,8 +507,25 @@ function Sent({ data }: { data: ManageEmailsAnswer }) {
                 </button>
               </Td>
               <Td align="right" className="tabular-nums">{formatNumber(email.sent)}</Td>
-              <Td align="right" className={cn('tabular-nums', email.failed ? 'text-danger-strong' : 'text-muted-foreground')}>{formatNumber(email.failed)}</Td>
+              <Td align="right" className="tabular-nums">
+                {formatNumber(email.clicked)}
+                {email.sent ? <span className="ml-1 text-xs text-muted-foreground">{percent(email.clicked, email.sent)}</span> : null}
+              </Td>
+              {grouped ? (
+                <Td align="right" className="tabular-nums">
+                  {email.movedOn && email.movedOn.of ? (
+                    <>
+                      {formatNumber(email.movedOn.n)}
+                      <span className="text-muted-foreground"> of {formatNumber(email.movedOn.of)}</span>
+                      <p className="text-xs text-muted-foreground">{email.movedOn.settled ? 'in 7 days' : 'so far'}</p>
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">None to move</span>
+                  )}
+                </Td>
+              ) : null}
               <Td align="right" className="text-muted-foreground tabular-nums">{formatNumber(email.unsubscribed)}</Td>
+              <Td align="right" className={cn('tabular-nums', email.failed ? 'text-danger-strong' : 'text-muted-foreground')}>{formatNumber(email.failed)}</Td>
               <Td align="right">
                 {email.kind === 'feature' ? (
                   again.includes(email.id) ? (
@@ -499,6 +549,15 @@ function Sent({ data }: { data: ManageEmailsAnswer }) {
           ))}
         </TBody>
       </Table>
+      <p className="text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">Clicked</span>: people who clicked a link in it, at least once. Some work email filters open links on their own, so read it as a little high.
+        {grouped ? (
+          <>
+            {' '}
+            <span className="font-medium text-foreground">Moved on</span>: of the people it went to while Not started or Free only, how many are further along now. It settles 7 days after it went out, so emails compare fairly.
+          </>
+        ) : null}
+      </p>
       {viewing ? (
         <Dialog.Root open onOpenChange={(open) => (!open ? setViewing(null) : undefined)}>
           <DialogContent size="lg" title={view.data?.subject ?? 'Email'} description="As it went out. Links and the unsubscribe link are off in this copy.">

@@ -23,7 +23,7 @@ export type MarketingSql = postgres.Sql;
 /** The person signed in, as the app's auth knows them on this request. */
 export type MarketingUser = Readonly<{
   id: string;
-  /** Where "Send me a test" goes, for the people who manage the page. */
+  /** Where "Send a test" goes to start with, for the people who manage the page. */
   email?: string | null;
   /** True in a staff member's view-as session: the person's own email choice can't be changed from it. */
   viewedAs?: boolean;

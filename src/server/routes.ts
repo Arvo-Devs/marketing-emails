@@ -15,14 +15,16 @@
  *   POST   manage/emails/<id>/move { direction: 'up' | 'down' }
  *   POST   manage/emails/<id>/stop
  *   POST   manage/emails/<id>/again  a written email that went out, back at the end of the line
+ *   POST   manage/emails/<id>/active { on }  turns a waiting written email on or off
  *   GET    manage/emails/<id>/view  a sent email as it went out
- *   POST   manage/test            sends the email in the body to the person asking, marked as a test
+ *   POST   manage/test            sends the email in the body, marked as a test, to `to` (default: the person asking)
  *   GET    manage/images          the pictures so far, with their links
  *   POST   manage/images          a picture, as the request body
  *
  * Anyone, no sign-in:
  *   GET    images/<id>            a picture (they go out in emails)
  *   GET    unsubscribe?t=         the page an email's Unsubscribe link opens
+ *   GET    c/<token>/<link>       a link in a sent email: counts the click, goes on to where the email pointed
  *   POST   unsubscribe?t=         its button, and inboxes' one-click Unsubscribe
  *
  * Changes are only taken from the site's own pages (siteHosts), except the
@@ -31,10 +33,10 @@
  */
 import type { MarketingSql, MarketingUser, ResolvedConfig } from '../config';
 import { emailBrand, isForPerson } from '../config';
-import type { CustomerGroupKey, ManageEmailsAnswer, PromptFacts, QueuedEmail } from '../shared/api';
+import type { CustomerGroupKey, ManageEmailsAnswer, PromptFacts, QueuedEmail, SentEmail } from '../shared/api';
 import { campaignName, renderEmail } from '../shared/email';
 import { LIMITS } from '../shared/limits';
-import { groupOf, isNewAccount } from '../shared/groups';
+import { groupOf, isNewAccount, movedOn } from '../shared/groups';
 import { describeSchedule } from '../shared/schedule';
 import { isFieldError, isUuid } from './fields';
 import { apiError, fromOwnPage, invalid, json, manager, noContent, notFound, oneLine, readBytesUpTo, readJson, signedIn, unavailable } from './http';
@@ -55,6 +57,7 @@ import {
   sendingView,
   sentEmail,
   sentView,
+  setActive,
   stopEmail,
   syncRoundup,
   unsubscribe,
@@ -69,6 +72,9 @@ export type RouteHandler = (request: Request) => Promise<Response>;
 export type MarketingRouteHandlers = Readonly<{ GET: RouteHandler; POST: RouteHandler; DELETE: RouteHandler }>;
 
 const AUDIENCE_CACHE_MS = 5 * 60 * 1000;
+const TOKEN = /^[A-Za-z0-9_-]{10,100}$/;
+const LINK_ID = /^[0-9a-f]{16}$/;
+const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** One person on the app's list, as the page counts them: never an address. */
 type Counted = Readonly<{ id: string; group: CustomerGroupKey | null; audiences: readonly string[]; signedUpAt: Date | string | null }>;
@@ -126,6 +132,31 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
     return { ready, waiting: allowed.length - ready.length, unsubscribed: unsubscribed.size };
   }
 
+  /**
+   * "Moved on so far" for sent emails whose count isn't settled yet: of the
+   * people each went to while Not started or Free only, how many are further
+   * along now, by the app's list as last read. Settled counts stay as they are.
+   */
+  async function fillMovedOn(sql: MarketingSql, sent: readonly SentEmail[]): Promise<SentEmail[]> {
+    const people = audienceCache?.people;
+    if (!config.customerGroups.length || !people) return sent.map((email) => (config.customerGroups.length ? email : { ...email, movedOn: null }));
+    const open = sent.filter((email) => !email.movedOn).map((email) => email.id);
+    if (!open.length) return [...sent];
+    const groupNow = new Map(people.map((person) => [person.id, person.group]));
+    const rows = await sql<{ email_id: string; user_id: string; group_at_send: string }[]>`
+      select email_id, user_id, group_at_send from marketing_deliveries
+      where email_id = any(${open}::uuid[]) and status = 'sent' and group_at_send in ('not-started', 'free')
+    `;
+    const counts = new Map<string, { n: number; of: number }>();
+    for (const row of rows) {
+      const count = counts.get(row.email_id) ?? { n: 0, of: 0 };
+      count.of += 1;
+      if (movedOn(row.group_at_send, groupNow.get(row.user_id) ?? null)) count.n += 1;
+      counts.set(row.email_id, count);
+    }
+    return sent.map((email) => (email.movedOn ? email : { ...email, movedOn: { ...(counts.get(email.id) ?? { n: 0, of: 0 }), settled: false } }));
+  }
+
   /** How many people a written email reaches now; null for a roundup (each person gets their posts) or when the list can't be read. */
   function reachOf(people: Audience, email: QueuedEmail): number | null {
     if (!people || email.kind !== 'feature') return null;
@@ -176,7 +207,7 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
       nextSlots: queue.nextSlots,
       queue: queue.queue.map((email) => ({ ...email, reach: reachOf(people, email) })),
       sending: sending ? { ...sending, reach: reachOf(people, sending) } : null,
-      sent,
+      sent: await fillMovedOn(sql, sent),
       audience: {
         count: people ? people.ready.length : null,
         unsubscribed,
@@ -266,6 +297,18 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
     return json({ id: copy }, 201);
   }
 
+  async function active(request: Request, id: string): Promise<Response> {
+    const ctx = await manager(request, config);
+    if (ctx instanceof Response) return ctx;
+    const body = await readJson(request, 1024);
+    if (body instanceof Response) return body;
+    if (typeof body.on !== 'boolean') return invalid('Turn it on or off.', 'on');
+    const out = await setActive(ctx.sql, id, body.on, ctx.user.id);
+    if (out === null) return apiError('not_found', 'email_not_waiting', 'That email is not waiting anymore: it went out or was removed.');
+    if (out === 'roundup') return invalid("The roundup goes with What's New: turn roundups off under Change schedule.", 'on');
+    return noContent();
+  }
+
   async function view(request: Request, id: string): Promise<Response> {
     const ctx = await manager(request, config);
     if (ctx instanceof Response) return ctx;
@@ -285,10 +328,13 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
     if (config.missing.length) {
       return apiError('invalid_request', 'not_set_up', "Tests can't go out until the setup is finished.", { hint: config.missing.join('; ') });
     }
-    const to = typeof ctx.user.email === 'string' ? ctx.user.email.trim() : '';
-    if (!to.includes('@')) return apiError('invalid_request', 'no_email', 'Your account has no email address to send the test to.');
     const body = await readJson(request, HTML_BODY_MAX);
     if (body instanceof Response) return body;
+    // Any address the person types, or their own.
+    const typed = typeof body.to === 'string' ? body.to.trim() : '';
+    if (typed && (!ADDRESS.test(typed) || typed.length > 320)) return invalid('That isn\'t an email address. Check it and try again.', 'to');
+    const to = typed || (typeof ctx.user.email === 'string' ? ctx.user.email.trim() : '');
+    if (!to.includes('@')) return invalid('Type the address to send the test to.', 'to');
     const input = readEmailInput(body, config);
     if (isFieldError(input)) return fieldError(input);
     if (!sender.mayTest(ctx.user.id)) return apiError('rate_limited', 'rate_limited', 'That is 10 tests this hour. Try again later.');
@@ -330,6 +376,28 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
     } catch (error) {
       config.log('[Marketing emails] a picture did not load', error);
       return unavailable();
+    }
+  }
+
+  /** A link in a sent email: counts the person's click, then goes where the email pointed. Anything unknown goes to the site. */
+  async function click(token: string, id: string): Promise<Response> {
+    const go = (url: string) => new Response(null, { status: 302, headers: { location: url, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+    const home = config.siteUrl || '/';
+    if (!TOKEN.test(token) || !LINK_ID.test(id)) return go(home);
+    try {
+      const sql = await config.db();
+      if (!sql) return go(home);
+      const found = await sql<{ url: string }[]>`
+        select l.url from marketing_deliveries d join marketing_links l on l.email_id = d.email_id and l.link_id = ${id}
+        where d.token = ${token}
+      `;
+      const url = found[0]?.url ?? '';
+      if (!/^https?:\/\//i.test(url)) return go(home);
+      await sql`update marketing_deliveries set clicked_at = coalesce(clicked_at, now()), clicks = clicks + 1 where token = ${token}`;
+      return go(url);
+    } catch (error) {
+      config.log('[Marketing emails] a click was not counted', error);
+      return go(home);
     }
   }
 
@@ -402,6 +470,7 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
       if (path === 'manage/images') return images(request);
       if (path === 'unsubscribe') return unsubscribePage(request);
       if (a === 'images' && b && parts.length === 2) return image(b);
+      if (a === 'c' && b && c && parts.length === 3) return click(b, c);
       if (a === 'manage' && b === 'emails' && isUuid(c) && d === 'view' && parts.length === 4) return view(request, c);
       return notFound();
     }
@@ -422,6 +491,7 @@ export function createRouteHandlers<User extends MarketingUser>(config: Resolved
       if (a === 'manage' && b === 'emails' && isUuid(c) && d === 'move' && parts.length === 4) return move(request, c);
       if (a === 'manage' && b === 'emails' && isUuid(c) && d === 'stop' && parts.length === 4) return stop(request, c);
       if (a === 'manage' && b === 'emails' && isUuid(c) && d === 'again' && parts.length === 4) return again(request, c);
+      if (a === 'manage' && b === 'emails' && isUuid(c) && d === 'active' && parts.length === 4) return active(request, c);
       return notFound();
     }
 

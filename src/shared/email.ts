@@ -43,6 +43,8 @@ export type RenderOptions = Readonly<{
   campaign: string;
   /** A test: a line at the top says only the sender got it. */
   test?: boolean;
+  /** Turns each web address a link goes to into the person's own click link (a real send only). The plain text part keeps the real addresses. */
+  track?: (url: string) => string;
 }>;
 
 export const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
@@ -233,7 +235,7 @@ export function emailDocument(brand: Pick<EmailBrand, 'name' | 'logoUrl' | 'colo
   );
 }
 
-function roundupDocument(content: RoundupContent, brand: EmailBrand, link: (href: string) => string, subject: string): { html: string; text: string[] } {
+function roundupDocument(content: RoundupContent, brand: EmailBrand, link: (href: string) => string, subject: string, textLink: (href: string) => string = link): { html: string; text: string[] } {
   const color = brandColor(brand.color);
   const headline = content.headline.trim() || roundupHeadline(content.posts);
   const intro = parseText(content.body);
@@ -242,9 +244,10 @@ function roundupDocument(content: RoundupContent, brand: EmailBrand, link: (href
   // The intro sits in the band under the headline, so its words and links take the band's color.
   const ink = textOn(color);
   const introHtml = intro.length ? blocksToHtml(intro, { ...styles(ink, 16), p: `margin:0 0 8px;font-family:${FONT};font-size:16px;line-height:1.6;color:${ink};`, ul: `margin:0 0 8px;padding:0 0 0 22px;font-family:${FONT};font-size:16px;line-height:1.6;color:${ink};`, strong: `font-weight:700;color:${ink};` }, link) : null;
-  if (intro.length) plain.push(blocksToPlain(intro, link), '');
+  if (intro.length) plain.push(blocksToPlain(intro, textLink), '');
   for (const post of content.posts) {
     const target = link(`${brand.pageUrl}#post-${post.id}`);
+    const targetText = textLink(`${brand.pageUrl}#post-${post.id}`);
     parts.push(
       `<div style="margin:${parts.length ? '22px 0 0' : '0'};padding:${parts.length ? '22px 0 0' : '0'};${parts.length ? `border-top:1px solid ${LINE};` : ''}">` +
         (post.coverUrl ? picture(post.coverUrl, post.title) : '') +
@@ -253,21 +256,25 @@ function roundupDocument(content: RoundupContent, brand: EmailBrand, link: (href
         `<p style="margin:0;font-family:${FONT};font-size:15px;line-height:1.6;"><a href="${escapeHtml(target)}" style="color:${color};font-weight:600;text-decoration:none;">Read it &rarr;</a></p>` +
         `</div>`,
     );
-    plain.push(`* ${post.title}`, ...(post.summary ? [post.summary] : []), `Read it: ${target}`, '');
+    plain.push(`* ${post.title}`, ...(post.summary ? [post.summary] : []), `Read it: ${targetText}`, '');
   }
   parts.push(`<div style="margin:28px 0 0;">${buttonHtml('See everything new', link(brand.pageUrl), color)}</div>`);
-  plain.push(`See everything new: ${link(brand.pageUrl)}`);
+  plain.push(`See everything new: ${textLink(brand.pageUrl)}`);
   return { html: emailDocument(brand, subject, parts.join(''), { label: "What's new", headline, introHtml }), text: plain };
 }
 
 /** Draws one email for one person. */
 export function renderEmail(content: EmailContent, brand: EmailBrand, options: RenderOptions): RenderedEmail {
-  const link = (href: string) => linkFor(href, brand, options.campaign);
+  const plainLink = (href: string) => linkFor(href, brand, options.campaign);
+  const link = (href: string) => {
+    const url = plainLink(href);
+    return options.track && /^https?:\/\//i.test(url) ? options.track(url) : url;
+  };
   const subject = content.subject.trim() || (content.kind === 'roundup' ? roundupSubject(brand, content.posts) : brand.name);
   let html: string;
   let text: string;
   if (content.kind === 'roundup') {
-    const drawn = roundupDocument(content, brand, link, subject);
+    const drawn = roundupDocument(content, brand, link, subject, plainLink);
     html = drawn.html;
     text = drawn.text.join('\n');
   } else {
@@ -276,8 +283,9 @@ export function renderEmail(content: EmailContent, brand: EmailBrand, options: R
     if (!/<html\b/i.test(html)) {
       html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(subject)}</title></head><body style="margin:0;padding:0;">${html}</body></html>`;
     }
+    // The text part keeps the real addresses: click links are for the HTML only.
+    text = textOf(mapHrefs(html, plainLink));
     html = mapHrefs(html, link);
-    text = textOf(html);
   }
   html = addAfterBodyOpen(html, `${options.test ? testStrip() : ''}${preheaderBlock(previewText(content))}`);
   html = addBeforeBodyClose(html, footerHtml(brand, options.unsubscribeUrl));

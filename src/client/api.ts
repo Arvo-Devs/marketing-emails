@@ -5,7 +5,7 @@
 // requestId } and are thrown as MarketingError, which ErrorState and
 // InlineError show in plain words.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { EmailInput, ImageAnswer, ImagesAnswer, ManageEmailsAnswer, MyEmailsAnswer, SettingsInput, TestAnswer } from '../shared/api';
+import type { EmailInput, ImageAnswer, ImagesAnswer, ManageEmailsAnswer, MyEmailsAnswer, SettingsInput, TestAnswer, TestInput } from '../shared/api';
 import { errorFromBody, MarketingError } from '../ui/ui-deps';
 import { usePaths } from './context';
 
@@ -88,11 +88,12 @@ export function useSaveEmail() {
 export function useEmailAction() {
   const { basePath } = usePaths();
   const refresh = useRefreshAll();
-  return useMutation<unknown, MarketingError, { id: string; action: 'up' | 'down' | 'remove' | 'stop' | 'again' }>({
+  return useMutation<unknown, MarketingError, { id: string; action: 'up' | 'down' | 'remove' | 'stop' | 'again' | 'on' | 'off' }>({
     mutationFn: ({ id, action }) => {
       if (action === 'remove') return send(`${basePath}/manage/emails/${id}`, undefined, 'DELETE');
       if (action === 'stop') return send(`${basePath}/manage/emails/${id}/stop`, {});
       if (action === 'again') return send(`${basePath}/manage/emails/${id}/again`, {});
+      if (action === 'on' || action === 'off') return send(`${basePath}/manage/emails/${id}/active`, { on: action === 'on' });
       return send(`${basePath}/manage/emails/${id}/move`, { direction: action });
     },
     onSettled: () => refresh(),
@@ -101,7 +102,7 @@ export function useEmailAction() {
 
 export function useSendTest() {
   const { basePath } = usePaths();
-  return useMutation<TestAnswer, MarketingError, EmailInput>({
+  return useMutation<TestAnswer, MarketingError, TestInput>({
     mutationFn: (input) => send(`${basePath}/manage/test`, input),
   });
 }

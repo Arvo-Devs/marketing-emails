@@ -13,6 +13,8 @@
 //   the line as a copy (the sender does it); Send again does the same for
 //   one email by hand. A copy remembers the first email of its family, so
 //   nobody gets the same email twice within 12 weeks.
+// - A waiting written email can be turned off: it keeps its place in the
+//   line, and the schedule skips it (and gives it no date) until it is on.
 import { randomUUID } from 'node:crypto';
 import type { ConfigCore, MarketingSql } from '../config';
 import type { EmailInput, MarketingSettings, PostView, QueuedEmail, SentEmail, SettingsInput } from '../shared/api';
@@ -45,6 +47,10 @@ export type EmailRow = {
   audience: string[];
   groups: string[];
   repeat_of: string | null;
+  paused: boolean;
+  moved_on: number | null;
+  moved_of: number | null;
+  moved_counted_at: Date | null;
   slot_at: Date | null;
   started_at: Date | null;
   finished_at: Date | null;
@@ -169,6 +175,7 @@ export function emailView(config: ConfigCore, row: EmailRow, posts: readonly Pos
     audience: row.audience,
     groups: (row.groups ?? []) as QueuedEmail['groups'],
     repeat: row.repeat_of !== null && row.repeat_of !== undefined,
+    active: !row.paused,
     reach: null,
     slotAt: row.slot_at?.toISOString() ?? null,
     posts,
@@ -193,8 +200,10 @@ export async function queueView(sql: MarketingSql, config: ConfigCore, settings:
   }
   slots = [...slots, ...slotsAfter(schedule, now, Math.max(rows.length, 4) + 1)];
   const waiting = rows.some((row) => row.kind === 'roundup') ? await waitingPosts(sql, config) : [];
+  // Only emails that are on take a date; one turned off keeps its place with none.
+  let next = 0;
   return {
-    queue: rows.map((row, i) => ({ ...emailView(config, row, row.kind === 'roundup' ? waiting : []), slotAt: slots[i]?.toISOString() ?? null })),
+    queue: rows.map((row) => ({ ...emailView(config, row, row.kind === 'roundup' ? waiting : []), slotAt: row.paused ? null : (slots[next++]?.toISOString() ?? null) })),
     nextSlots: slots.slice(0, 4).map((slot) => slot.toISOString()),
     roundupPosts: waiting,
   };
@@ -224,17 +233,19 @@ export async function postsOf(sql: MarketingSql, config: ConfigCore, emailId: st
  */
 export async function sentView(sql: MarketingSql, config: Pick<ConfigCore, 'brand'>): Promise<SentEmail[]> {
   const rows = await sql<
-    (Pick<EmailRow, 'id' | 'kind' | 'subject' | 'slot_at' | 'finished_at'> & {
+    (Pick<EmailRow, 'id' | 'kind' | 'subject' | 'slot_at' | 'finished_at' | 'moved_on' | 'moved_of' | 'moved_counted_at'> & {
       status: 'sent' | 'stopped';
       sent: number;
       failed: number;
       unsubscribed: number;
+      clicked: number;
       post_count: number;
     })[]
   >`
-    select e.id, e.kind, e.status, e.subject, e.slot_at, e.finished_at,
+    select e.id, e.kind, e.status, e.subject, e.slot_at, e.finished_at, e.moved_on, e.moved_of, e.moved_counted_at,
       (select count(*) from marketing_deliveries d where d.email_id = e.id and d.status = 'sent')::int as sent,
       (select count(*) from marketing_deliveries d where d.email_id = e.id and d.status = 'failed')::int as failed,
+      (select count(*) from marketing_deliveries d where d.email_id = e.id and d.clicked_at is not null)::int as clicked,
       (select count(*) from marketing_unsubscribes u where u.email_id = e.id)::int as unsubscribed,
       (select count(*) from marketing_roundup_posts r where r.email_id = e.id)::int as post_count
     from marketing_emails e
@@ -260,9 +271,22 @@ export async function sentView(sql: MarketingSql, config: Pick<ConfigCore, 'bran
         sent: row.sent,
         failed: row.failed,
         unsubscribed: row.unsubscribed,
+        clicked: row.clicked,
+        // Settled 7 days on; the page fills in "so far" for the rest.
+        movedOn: row.moved_counted_at && row.moved_on !== null && row.moved_of !== null ? { n: row.moved_on, of: row.moved_of, settled: true } : null,
       };
     }),
   );
+}
+
+/** Turns a waiting written email on or off. 'roundup' for the roundup (the roundups switch does that), null when there is no such waiting email. */
+export async function setActive(sql: MarketingSql, id: string, on: boolean, by: string): Promise<'ok' | 'roundup' | null> {
+  const rows = await sql<{ kind: string }[]>`select kind from marketing_emails where id = ${id} and status = 'queued'`;
+  const row = rows[0];
+  if (!row) return null;
+  if (row.kind !== 'feature') return 'roundup';
+  await sql`update marketing_emails set paused = ${!on}, updated_by = ${by}, updated_at = now() where id = ${id} and status = 'queued'`;
+  return 'ok';
 }
 
 export async function unsubscribedCount(sql: MarketingSql): Promise<number> {

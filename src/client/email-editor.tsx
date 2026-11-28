@@ -4,8 +4,9 @@
 // the left and, on the right, the inbox line and the email exactly as it
 // goes out, footer and all (the same drawing the sender uses). A written
 // email is the HTML the prompt made, with its subject and preview text. A
-// roundup only takes its words: its posts come from What's New. "Send me a
-// test" sends what is in the form to the person editing, without saving it.
+// roundup only takes its words: its posts come from What's New. "Send a
+// test" sends what is in the form to the address typed beside it (the
+// person editing, to start with), without saving it.
 import { useMemo, useState } from 'react';
 import type { Audience, CustomerGroup, CustomerGroupKey, EmailBrand, EmailInput, PostView, PromptFacts, QueuedEmail } from '../shared/api';
 import { campaignName, previewText, renderEmail, roundupHeadline, roundupSubject, type EmailContent } from '../shared/email';
@@ -72,6 +73,7 @@ export function EmailEditor({
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState<EmailDraft>(initial);
+  const [testAddress, setTestAddress] = useState(testTo ?? '');
   const save = useSaveEmail();
   const test = useSendTest();
   const set = <K extends keyof EmailDraft>(key: K, value: EmailDraft[K]) => setDraft((now) => ({ ...now, [key]: value }));
@@ -108,10 +110,24 @@ export function EmailEditor({
             : 'Make it with the prompt and paste it here. It joins the end of the line and goes out in its turn. The unsubscribe link and the postal address are added for you.'
         }
         footerStart={
-          <Button onClick={() => test.mutate(input)} disabled={test.isPending || !testTo || !canSend}>
-            {test.isPending ? <Spinner /> : null}
-            {test.isSuccess ? `Sent to ${test.data.to}` : 'Send me a test'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              id="marketing-test-to"
+              type="email"
+              value={testAddress}
+              onChange={(e) => {
+                setTestAddress(e.target.value);
+                test.reset();
+              }}
+              placeholder="Send a test to…"
+              aria-label="Send the test to"
+              className="w-60"
+            />
+            <Button onClick={() => test.mutate({ ...input, to: testAddress.trim() })} disabled={test.isPending || !testAddress.trim() || !canSend}>
+              {test.isPending ? <Spinner /> : null}
+              {test.isSuccess ? `Sent to ${test.data.to}` : 'Send a test'}
+            </Button>
+          </div>
         }
         footer={
           <>
@@ -191,7 +207,7 @@ export function EmailEditor({
             )}
             {error && (!error.param || error.param === 'audience' || error.param === 'groups' || error.param === 'kind') ? <InlineError error={error} /> : null}
             {test.isError ? <InlineError error={test.error} /> : null}
-            {!testTo ? <p className="text-xs text-muted-foreground">Your account has no email address, so tests can&apos;t reach you.</p> : null}
+            {!testTo ? <p className="text-xs text-muted-foreground">Your account has no email address: type where to send a test, beside Send a test.</p> : null}
           </div>
           <div className="flex min-w-0 flex-col gap-3">
             <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">In the inbox</p>

@@ -29,7 +29,7 @@ export const EMAIL_TIPS: readonly EmailTip[] = [
   { title: 'Fits every screen', detail: 'Read it on a small phone, a big phone and a computer, and in dark mode. Nothing cut off, nothing scrolling sideways.' },
   { title: 'Show it working, as a real picture', detail: 'Email apps throw away drawings made in HTML. Draw it, take a screenshot, add it under Pictures, and use its link.' },
   { title: 'Only what you can back up', detail: 'No made-up numbers, quotes or "trusted by thousands". It goes out under the brand\'s name.' },
-  { title: 'Read the test on your phone', detail: 'Send me a test, open it on your phone, tap the button. Then let it take its turn.' },
+  { title: 'Read the test on your phone', detail: 'Send a test to yourself, open it on your phone, tap the button. Then let it take its turn.' },
 ];
 
 export const POST_TIPS: readonly EmailTip[] = [

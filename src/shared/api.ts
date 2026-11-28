@@ -51,6 +51,8 @@ export type QueuedEmail = Readonly<{
   groups: readonly CustomerGroupKey[];
   /** A copy put back in the line by Repeat or Send again. */
   repeat: boolean;
+  /** False for a waiting email someone turned off: it keeps its place, and the schedule skips it. */
+  active: boolean;
   /** About how many people it reaches if it went now (not counting anyone it skips for having had it within 12 weeks). Null when the app's list can't be read, or for a roundup. */
   reach: number | null;
   /** Queued: the slot it is lined up for, if the schedule reaches it. Sending: its slot. */
@@ -75,6 +77,14 @@ export type SentEmail = Readonly<{
   sent: number;
   failed: number;
   unsubscribed: number;
+  /** People who clicked a link in it, at least once. */
+  clicked: number;
+  /**
+   * With customer groups: of the people it went to while Not started or Free
+   * only, how many have moved on to a later group. Settled 7 days after it
+   * went out; before that, so far. Null without customer groups.
+   */
+  movedOn: Readonly<{ n: number; of: number; settled: boolean }> | null;
 }>;
 
 export type MarketingSettings = Readonly<{
@@ -126,7 +136,7 @@ export type ManageEmailsAnswer = Readonly<{
   audiences: readonly Audience[];
   /** The product's customer groups, with how many people are in each now. Empty when the app doesn't give them. */
   customerGroups: readonly (CustomerGroup & { count: number | null })[];
-  /** The signed-in person's address, where "Send me a test" goes. */
+  /** The signed-in person's address, where "Send a test" goes to start with. */
   testTo: string | null;
   /** Live What's New posts waiting for the next roundup. */
   roundupPosts: readonly PostView[];
@@ -152,3 +162,6 @@ export type ImageAnswer = Readonly<{ id: string; url: string; fullUrl: string }>
 export type ImagesAnswer = Readonly<{ images: readonly Readonly<{ id: string; url: string; fullUrl: string; type: string; bytes: number; createdAt: string }>[] }>;
 
 export type TestAnswer = Readonly<{ to: string }>;
+
+/** "Send a test": the email in the editor, and where to send it (default: the person asking). */
+export type TestInput = EmailInput & Readonly<{ to?: string }>;

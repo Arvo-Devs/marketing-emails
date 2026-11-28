@@ -26,6 +26,23 @@ export const NEW_ACCOUNT_DAYS = 10;
 /** Nobody gets the same email (or a copy of it) twice within 12 weeks. */
 export const REPEAT_GAP_DAYS = 84;
 
+/** "Moved on" settles this long after an email went out, so emails compare fairly. */
+export const MOVED_ON_DAYS = 7;
+
+/** How far along each group is. Moving to a higher number is moving on. */
+const RANK: Record<CustomerGroupKey, number> = { 'not-started': 0, free: 1, started: 1, paying: 2 };
+
+/** True for a group someone can still move on from: Not started, Free only. */
+export function canMoveOn(group: string | null | undefined): boolean {
+  return group === 'not-started' || group === 'free';
+}
+
+/** True when someone in `before` when the email went out is further along now. */
+export function movedOn(before: string | null | undefined, now: CustomerGroupKey | null): boolean {
+  if (!canMoveOn(before) || !now) return false;
+  return RANK[now] > RANK[before as CustomerGroupKey];
+}
+
 /** The longest goal or paying words the page shows. */
 export const GROUP_WORDS_MAX = 80;
 

@@ -1,6 +1,6 @@
 {
   "name": "@arvo/marketing-emails",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Marketing emails for an app: a steady schedule that sends the next email in line to everyone who allows them, written emails made as HTML with the page's own prompt, a roundup made from @arvo/whats-new posts on its own, and the unsubscribe link and postal address added to every email. Each app gives its own sign-in, people and email sender.",
   "type": "module",
